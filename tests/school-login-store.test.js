@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rmdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSchoolLoginStore } from '../lib/school-login-store.js';
@@ -154,12 +154,33 @@ test('a failed private write cannot replace an existing target directory', async
   });
 });
 
-test('private write failure preserves an existing unrelated parent file and is redacted', async () => {
+test('an unusable parent path preserves the unrelated file and returns a safe platform-independent error', async () => {
   await fixture(async (file, folder) => {
     const existing = join(folder, 'private');
     await writeFile(existing, 'synthetic-existing-file');
     const store = create(file);
     await assert.rejects(store.save(account), (error) => {
+      // lstat reports ENOENT on Windows and ENOTDIR on POSIX for this path.
+      assert.ok(['SCHOOL_LOGIN_WRITE_FAILED', 'SCHOOL_LOGIN_INVALID_STORE'].includes(error.code));
+      assert.equal(error.message.includes(account.password), false);
+      return true;
+    });
+    assert.equal(await readFile(existing, 'utf8'), 'synthetic-existing-file');
+    assert.deepEqual(await readdir(folder), ['private']);
+  });
+});
+
+test('a parent changed after validation fails during the private write without overwriting unrelated data', async () => {
+  await fixture(async (file, folder) => {
+    const existing = join(folder, 'private');
+    await mkdir(existing);
+    const crypto = fakeCrypto();
+    const store = create(file, { ...crypto, protect: async plaintext => {
+      await rmdir(existing);
+      await writeFile(existing, 'synthetic-existing-file');
+      return crypto.protect(plaintext);
+    } });
+    await assert.rejects(store.save(account), error => {
       assert.equal(error.code, 'SCHOOL_LOGIN_WRITE_FAILED');
       assert.equal(error.message.includes(account.password), false);
       return true;

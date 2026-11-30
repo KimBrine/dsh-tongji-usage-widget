@@ -7,15 +7,15 @@
 补充版本说明，运行 `npm test`。版本必须是正式的 `X.Y.Z`。
 
 ```powershell
-node scripts/build-release.mjs --tag v0.4.0
+node scripts/build-release.mjs --tag v0.4.1
 ```
 
 打包需要官方 Node.js（含 npm）与 Python 3。脚本不执行 npm 生命周期脚本，
 会验证包名、版本一致性、发布文件清单与 ZIP 完整性。产物位于
-`artifacts/release-v0.4.0`，包括：
+`artifacts/release-v0.4.1`，包括：
 
-- `dsh-tongji-usage-widget-0.4.0.zip`：供用户解压安装的完整插件。
-- `dsh-tongji-usage-widget-0.4.0.tgz`：供更新器读取的 npm 格式包。
+- `dsh-tongji-usage-widget-0.4.1.zip`：供用户解压安装的完整插件。
+- `dsh-tongji-usage-widget-0.4.1.tgz`：供更新器读取的 npm 格式包。
 - `update.json`：版本、TGZ 文件名、大小和 SHA-256。
 - `SHA256SUMS`：全部上述资产的校验值。
 
@@ -26,8 +26,8 @@ node scripts/build-release.mjs --tag v0.4.0
 提交并推送已验证的源码后，再创建对应版本标签：
 
 ```powershell
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
 ```
 
 GitHub Actions 会检出标签、再次测试并生成四个发布资产，然后创建 Release。
