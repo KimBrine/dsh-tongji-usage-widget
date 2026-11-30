@@ -414,6 +414,44 @@ test('automatic login explains the twelve-hour and browser-start policy using ba
   environment.assertClean();
 });
 
+test('expiry-based login uses the valid token and directs password configuration to the browser helper', async () => {
+  const environment = createEnvironment();
+  const { dispose, calls } = mountWithQueue(environment, [autoSnapshot(autoLoginState({
+    renewOnExpiry: true, browser: 'edge', schoolLogin: { supported: true, configured: true, usernameHint: '20***00', paused: false },
+  }))]);
+  await settle();
+  assert.match(environment.element('auto-state').textContent, /令牌有效时复用，失效后自动登录/);
+  assert.match(environment.element('extension-guide').textContent, /令牌有效时复用，失效后自动登录/);
+  assert.ok(!environment.element('extension-guide').textContent.includes('12小时'));
+  assert.match(environment.element('auto-school-login').textContent, /20\*\*\*00.*浏览器助手中管理/);
+  assert.equal(environment.element('school-password'), undefined);
+  assert.deepEqual(calls.map(({ action }) => action), ['status']);
+  assert.match(environment.element('status').textContent, /30秒刷新/);
+  dispose(); environment.assertClean();
+});
+
+test('school-password settings explain unavailable support and user-controlled second-factor verification', async () => {
+  const environment = createEnvironment();
+  const snapshot = schoolLogin => autoSnapshot(autoLoginState({ renewOnExpiry: true, schoolLogin }));
+  const { dispose } = mountWithQueue(environment, [
+    snapshot({ supported: false, configured: false }),
+    snapshot({ supported: true, configured: false }),
+    snapshot({ supported: true, configured: true, paused: true, pauseReason: 'password_rejected' }),
+    { ...snapshot({ supported: true, configured: true, paused: true, pauseReason: 'verification_required' }),
+      autoLogin: autoLoginState({ renewOnExpiry: true, state: 'waiting_for_login', schoolLogin: { supported: true, configured: true, paused: true, pauseReason: 'verification_required' } }) },
+  ]);
+  await settle();
+  assert.match(environment.element('auto-school-login').textContent, /不支持 Windows 用户加密保存/);
+  environment.element('refresh').dispatch('click'); await settle();
+  assert.match(environment.element('auto-school-login').textContent, /浏览器助手中保存学号密码/);
+  environment.element('refresh').dispatch('click'); await settle();
+  assert.match(environment.element('auto-school-login').textContent, /修改并重新保存/);
+  environment.element('refresh').dispatch('click'); await settle();
+  assert.match(environment.element('auto-school-login').textContent, /学校官方页面.*自行点击发送并填写/);
+  assert.match(environment.element('auto-state').textContent, /学校官方页面自行点击发送并填写/);
+  dispose(); environment.assertClean();
+});
+
 test('pairing displays and copies a leading-zero connection code without replacing the report', async () => {
   const environment = createEnvironment();
   const unpaired = autoLoginState({ state: 'unpaired', paired: false, connected: false });

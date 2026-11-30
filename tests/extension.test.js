@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 
 const directory = new URL('../browser-extension/', import.meta.url);
-const sources = Object.fromEntries(await Promise.all(['shared.js', 'background.js', 'content.js', 'popup.js'].map(async file => [file, await readFile(new URL(file, directory), 'utf8')])));
+const sources = Object.fromEntries(await Promise.all(['shared.js', 'background.js', 'content.js', 'school-login.js', 'popup.js'].map(async file => [file, await readFile(new URL(file, directory), 'utf8')])));
 const now = Date.now();
 const requestedAt = now - 1000;
 const bridgeKey = 'test-local-bridge-key-not-a-website-token';
@@ -15,6 +15,7 @@ const freshToken = token(now);
 const metadata = { id: 'test-job-id', requestedAt, tabId: 777, startedAt: now, waiting: false };
 const contentSender = { id: runtimeId, tab: { id: 777 }, frameId: 0, origin: 'https://agi.tongji.edu.cn', url: 'https://agi.tongji.edu.cn/models/hub' };
 const popupSender = { id: runtimeId, url: `chrome-extension://${runtimeId}/popup.html` };
+const schoolSender = { ...contentSender, origin: 'https://iam.tongji.edu.cn', url: 'https://iam.tongji.edu.cn/idp/authcenter/ActionAuthChain?entityId=SYS20260057', documentId: 'test-iam-document' };
 const sessionKey = 'tongjiLoginBrowserSession';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -25,10 +26,13 @@ function sharedContext(extra = {}) {
 }
 
 function worker({ config = true, job = metadata, command = null, completeStatus = 200, completeBody = { ok: true }, navigatorLike,
-  localData, sessionData, randomUUIDImpl = randomUUID, onBrowserStart = async () => {} } = {}) {
+  localData, sessionData, randomUUIDImpl = randomUUID, onBrowserStart = async () => {}, tabUrl = schoolSender.url,
+  schoolLogin = { configured: true, supported: true, usernameHint: '265****', paused: false },
+  credentials = { username: '1234567', password: 'fake-only-password' }, onClaim = async () => {},
+  authorizeStatus = 200, authorizeBody = { ok: true }, onAuthorize = async () => {}, onSchoolChange = async () => {} } = {}) {
   const local = localData || (config ? { tongjiLoginBridge: { port: 17945, bridgeKey } } : {});
   const session = sessionData || (job ? { tongjiLoginJob: structuredClone(job) } : {});
-  const requests = [], created = [], removed = [], storageWrites = [], listeners = {};
+  const requests = [], created = [], removed = [], focused = [], storageWrites = [], listeners = {};
   const area = data => ({
     async get(key) { return Object.hasOwn(data, key) ? { [key]: structuredClone(data[key]) } : {}; },
     async set(values) { storageWrites.push(structuredClone(values)); Object.assign(data, structuredClone(values)); },
@@ -39,7 +43,7 @@ function worker({ config = true, job = metadata, command = null, completeStatus 
     storage: { local: area(local), session: area(session) },
     runtime: { id: runtimeId, getURL: path => `chrome-extension://${runtimeId}/${path}`, onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup') },
     alarms: { create() {}, onAlarm: event('alarm') },
-    tabs: { async create(options) { created.push(options); return { id: 777, windowId: 1 }; }, async remove(id) { removed.push(id); }, async update(id) { return { id, windowId: 1 }; }, onRemoved: event('removed') },
+    tabs: { async create(options) { created.push(options); return { id: 777, windowId: 1 }; }, async get(id) { return { id, url: typeof tabUrl === 'function' ? tabUrl() : tabUrl }; }, async remove(id) { removed.push(id); }, async update(id) { focused.push(id); return { id, windowId: 1 }; }, onRemoved: event('removed') },
     windows: { async update() {} },
   };
   const fetch = async (address, options) => {
@@ -47,7 +51,11 @@ function worker({ config = true, job = metadata, command = null, completeStatus 
     requests.push({ address, path, ...options });
     let body = {};
     if (path === '/v1/command') body = { job: command };
-    if (path === '/v1/status') body = { autoLogin: { state: 'idle', expiresAt: new Date(now + 1000).toISOString(), bridgeKey } };
+    if (path === '/v1/status') body = { autoLogin: { state: 'idle', expiresAt: new Date(now + 1000).toISOString(), bridgeKey, schoolLogin, renewOnExpiry: true } };
+    if (path === '/v1/school-login') body = { schoolLogin };
+    if ((path === '/v1/school-login' && options.method === 'POST') || path === '/v1/school-login/clear') await onSchoolChange(path);
+    if (path === '/v1/school-login/claim') { await onClaim(); body = { ok: true, credentials }; }
+    if (path === '/v1/school-login/authorize') { await onAuthorize(); return { ok: authorizeStatus >= 200 && authorizeStatus < 300, status: authorizeStatus, async json() { return authorizeBody; } }; }
     if (path === '/v1/pair') body = { bridgeKey };
     if (path === '/v1/browser-start') { await onBrowserStart(); body = { autoLogin: { state: 'idle' } }; }
     if (path === '/v1/complete') return { ok: completeStatus >= 200 && completeStatus < 300, status: completeStatus, async json() { return completeBody; } };
@@ -56,7 +64,7 @@ function worker({ config = true, job = metadata, command = null, completeStatus 
   const context = sharedContext({ chrome, fetch, crypto: { randomUUID: randomUUIDImpl }, ...(navigatorLike === undefined ? {} : { navigator: navigatorLike }) });
   context.importScripts = () => {};
   vm.runInContext(sources['background.js'], context, { filename: 'background.js' });
-  return { local, session, requests, created, removed, storageWrites, listeners, popupUrl: chrome.runtime.getURL('popup.html'),
+  return { local, session, requests, created, removed, focused, storageWrites, listeners, popupUrl: chrome.runtime.getURL('popup.html'),
     message: (value, sender = contentSender) => new Promise(resolve => listeners.message(value, sender, resolve)),
   };
 }
@@ -99,9 +107,12 @@ test('extension permissions exclude cookies, history, debugger and broad tab acc
   const packageVersion = JSON.parse(await readFile(new URL('../package.json', directory), 'utf8')).version;
   assert.equal(manifest.version, packageVersion);
   assert.deepEqual(manifest.permissions, ['storage', 'alarms']);
-  assert.deepEqual(manifest.host_permissions, ['https://agi.tongji.edu.cn/*', 'http://127.0.0.1/*']);
+  assert.deepEqual(manifest.host_permissions, ['https://agi.tongji.edu.cn/*', 'https://iam.tongji.edu.cn/*', 'http://127.0.0.1/*']);
   assert.deepEqual(manifest.content_scripts[0].matches, ['https://agi.tongji.edu.cn/*']);
   assert.equal(manifest.content_scripts[0].all_frames, false);
+  assert.deepEqual(manifest.content_scripts[1].matches, ['https://iam.tongji.edu.cn/*']);
+  assert.deepEqual(manifest.content_scripts[1].js, ['shared.js', 'school-login.js']);
+  assert.equal(manifest.content_scripts[1].all_frames, false);
   assert.equal(manifest.externally_connectable, undefined);
   for (const [file, source] of Object.entries(sources)) assert.doesNotThrow(() => new vm.Script(source, { filename: file }));
 });
@@ -229,6 +240,187 @@ test('backend rejection keeps the owned login tab and preserves job metadata for
   assert.equal(extension.removed.length, 0);
   assert.equal(extension.session.tongjiLoginJob.id, metadata.id);
   assert.ok(!JSON.stringify(result).includes('remote content'));
+  const repeated = await extension.message({ action: 'candidate', jobId: metadata.id, accessToken: freshToken });
+  assert.equal(repeated.code, 'JOB_EXPIRED');
+  assert.equal(extension.requests.filter(item => item.path === '/v1/complete').length, 1);
+});
+
+test('school credentials are saved only through the trusted popup and never returned or stored by the extension', async () => {
+  const secret = 'fake-only-school-password';
+  const extension = worker({ schoolLogin: { configured: true, supported: true, usernameHint: '123****', paused: true,
+    pauseReason: 'PASSWORD_REJECTED', password: secret, username: '1234567', nested: { password: secret } } });
+  await flush();
+  const message = { action: 'save-school-login', username: '1234567', password: secret };
+  assert.equal((await extension.message(message)).ok, false);
+  assert.equal((await extension.message(message, schoolSender)).ok, false);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login' && item.method === 'POST').length, 0);
+  const saved = await extension.message(message, popupSender);
+  assert.equal(saved.ok, true);
+  const request = extension.requests.find(item => item.path === '/v1/school-login' && item.method === 'POST');
+  assert.deepEqual(JSON.parse(request.body), { username: '1234567', password: secret });
+  assert.equal(request.credentials, 'omit');
+  assert.equal(saved.status.schoolLogin.pauseReason, 'PASSWORD_REJECTED');
+  assert.equal(saved.status.renewOnExpiry, true);
+  assert.ok(!JSON.stringify(saved).includes(secret));
+  assert.ok(!JSON.stringify(extension.storageWrites).includes(secret));
+  assert.ok(!JSON.stringify(extension.storageWrites).includes('1234567'));
+  assert.equal((await extension.message({ action: 'clear-school-login' }, popupSender)).ok, true);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/clear').length, 1);
+});
+
+test('school claim rejects ordinary tabs, subframes, unsupported IAM pages, wrong entity and redirected documents', async () => {
+  const message = { action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' };
+  const extension = worker({ job: { ...metadata, ssoStarted: true } }); await flush();
+  for (const sender of [
+    contentSender, { ...schoolSender, tab: { id: 778 } }, { ...schoolSender, frameId: 1 },
+    { ...schoolSender, origin: 'https://example.com' }, { ...schoolSender, url: 'https://iam.tongji.edu.cn/idp/oauth2/authorize' },
+    { ...schoolSender, url: 'https://iam.tongji.edu.cn/idp/authcenter/ActionAuthChain.evil' },
+  ]) assert.equal((await extension.message(message, sender)).ok, false);
+  assert.equal((await extension.message({ ...message, entityId: 'ANOTHER_APPLICATION' }, schoolSender)).ok, false);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/claim').length, 0);
+  const redirected = worker({ job: { ...metadata, ssoStarted: true }, tabUrl: 'https://example.com/' }); await flush();
+  assert.equal((await redirected.message(message, schoolSender)).ok, false);
+  assert.equal(redirected.requests.filter(item => item.path === '/v1/school-login/claim').length, 0);
+  const notFromSso = worker(); await flush();
+  assert.equal((await notFromSso.message(message, schoolSender)).ok, false);
+});
+
+test('password claim is persisted before delivery and occurs once per job across concurrency and worker revival', async () => {
+  const extension = worker({ job: { ...metadata, ssoStarted: true } }); await flush();
+  const message = { action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' };
+  const results = await Promise.all([extension.message(message, schoolSender), extension.message(message, schoolSender)]);
+  assert.equal(results.filter(item => item.ok).length, 1);
+  assert.equal(results.find(item => item.ok).credentials.password, 'fake-only-password');
+  assert.equal(extension.session.tongjiLoginJob.passwordClaimed, true);
+  assert.equal(extension.session.tongjiLoginJob.schoolDocumentId, schoolSender.documentId);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/claim').length, 1);
+  const body = JSON.parse(extension.requests.find(item => item.path === '/v1/school-login/claim').body);
+  assert.deepEqual(body, { jobId: metadata.id, documentId: schoolSender.documentId });
+  assert.ok(!JSON.stringify(extension.storageWrites).includes('fake-only-password'));
+  const revived = worker({ localData: extension.local, sessionData: extension.session }); await flush();
+  assert.equal((await revived.message(message, schoolSender)).ok, false);
+  assert.equal(revived.requests.filter(item => item.path === '/v1/school-login/claim').length, 0);
+  const next = worker({ job: { ...metadata, id: 'next-expiry-job', ssoStarted: true } }); await flush();
+  assert.equal((await next.message({ ...message, jobId: 'next-expiry-job' }, schoolSender)).ok, true);
+});
+
+test('a redirect while the backend unlocks the password prevents delivering it', async () => {
+  let currentUrl = schoolSender.url;
+  const extension = worker({ job: { ...metadata, ssoStarted: true }, tabUrl: () => currentUrl,
+    onClaim: async () => { currentUrl = 'https://example.com/'; } }); await flush();
+  const result = await extension.message({ action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' }, schoolSender);
+  assert.equal(result.ok, false);
+  assert.equal(result.credentials, undefined);
+  assert.equal(extension.session.tongjiLoginJob.passwordClaimed, true);
+});
+
+test('school authorization requires the same claimed document and propagates backend cancellation without secrets', async () => {
+  const job = { ...metadata, ssoStarted: true, passwordClaimed: true, schoolDocumentId: schoolSender.documentId };
+  const extension = worker({ job, authorizeStatus: 409, authorizeBody: { error: { code: 'DISABLED', password: 'never-display' } } }); await flush();
+  const message = { action: 'school-authorize', jobId: job.id };
+  assert.equal((await extension.message(message, { ...schoolSender, documentId: 'another-document' })).ok, false);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/authorize').length, 0);
+  const cancelled = await extension.message(message, schoolSender);
+  assert.equal(cancelled.code, 'DISABLED'); assert.ok(!JSON.stringify(cancelled).includes('never-display'));
+  const beforeClaim = worker({ job: { ...metadata, ssoStarted: true } }); await flush();
+  assert.equal((await beforeClaim.message(message, schoolSender)).ok, false);
+  assert.equal(beforeClaim.requests.filter(item => item.path === '/v1/school-login/authorize').length, 0);
+});
+
+test('staff-style usernames and vault error metadata are supported without exposing stored fields', async () => {
+  const credentials = { username: 'teacher@example.edu', password: 'fake-test-password' };
+  const extension = worker({ job: { ...metadata, ssoStarted: true }, credentials,
+    schoolLogin: { configured: false, supported: true, usernameHint: null, paused: false, errorCode: 'SCHOOL_LOGIN_INVALID_STORE', password: credentials.password } }); await flush();
+  const saved = await extension.message({ action: 'save-school-login', ...credentials }, popupSender);
+  assert.equal(saved.ok, true); assert.equal(saved.status.connected, true);
+  assert.equal(saved.status.schoolLogin.errorCode, 'SCHOOL_LOGIN_INVALID_STORE');
+  assert.ok(!JSON.stringify(saved).includes(credentials.password));
+  const next = worker({ job: { ...metadata, ssoStarted: true }, credentials }); await flush();
+  const claimed = await next.message({ action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' }, schoolSender);
+  assert.equal(claimed.ok, true); assert.equal(claimed.credentials.username, credentials.username);
+  assert.ok(!JSON.stringify(extension.storageWrites).includes(credentials.password));
+});
+
+test('saving or clearing school credentials forgets the cancelled owned job without closing its manual login tab', async () => {
+  for (const action of ['save-school-login', 'clear-school-login']) {
+    const extension = worker({ job: { ...metadata, ssoStarted: true, schoolPaused: true } }); await flush();
+    const result = await extension.message({ action, username: '1234567', password: 'fake-only-new-password' }, popupSender);
+    assert.equal(result.ok, true);
+    assert.equal(extension.session.tongjiLoginJob, undefined);
+    assert.equal(result.status.hasOwnedTab, false);
+    assert.equal((await extension.message({ action: 'school-owned-job' }, schoolSender)).job, null);
+    assert.deepEqual(extension.removed, []); assert.deepEqual(extension.focused, []);
+  }
+});
+
+test('credential changes use compare-and-clear so a newly created job survives a delayed save response', async () => {
+  let extension;
+  extension = worker({ job: { ...metadata, ssoStarted: true }, onSchoolChange: async () => {
+    extension.session.tongjiLoginJob = { ...metadata, id: 'newer-job', tabId: 778 };
+  } }); await flush();
+  const result = await extension.message({ action: 'save-school-login', username: '1234567', password: 'fake-only-new-password' }, popupSender);
+  assert.equal(result.ok, true); assert.equal(extension.session.tongjiLoginJob.id, 'newer-job');
+  assert.deepEqual(extension.removed, []);
+});
+
+test('a claim callback cannot deliver credentials after saving or clearing cancels its job', async () => {
+  for (const action of ['save-school-login', 'clear-school-login']) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const extension = worker({ job: { ...metadata, ssoStarted: true }, onClaim: () => gate }); await flush();
+    const pending = extension.message({ action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' }, schoolSender);
+    await flush();
+    assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/claim').length, 1);
+    assert.equal((await extension.message({ action, username: '1234567', password: 'fake-only-new-password' }, popupSender)).ok, true);
+    release();
+    const result = await pending;
+    assert.equal(result.ok, false); assert.equal(result.credentials, undefined);
+    assert.ok(!JSON.stringify(result).includes('fake-only-password'));
+    assert.equal(extension.session.tongjiLoginJob, undefined);
+    assert.deepEqual(extension.removed, []);
+  }
+});
+
+test('a delayed authorize callback cannot grant permission after clearing its owned job', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const extension = worker({ job: { ...metadata, ssoStarted: true, passwordClaimed: true, schoolDocumentId: schoolSender.documentId }, onAuthorize: () => gate });
+  await flush();
+  const pending = extension.message({ action: 'school-authorize', jobId: metadata.id }, schoolSender);
+  await flush();
+  assert.equal((await extension.message({ action: 'clear-school-login' }, popupSender)).ok, true);
+  release();
+  const result = await pending;
+  assert.equal(result.ok, false); assert.equal(result.code, 'JOB_EXPIRED');
+  assert.deepEqual(extension.removed, []);
+});
+
+test('visible school challenges pause the job and focus only its owned tab without sending SMS or repeating failure reports', async () => {
+  const extension = worker({ job: { ...metadata, ssoStarted: true } }); await flush();
+  const message = { action: 'school-waiting', jobId: metadata.id, code: 'MFA_REQUIRED' };
+  assert.equal((await extension.message(message, schoolSender)).ok, true);
+  assert.equal((await extension.message(message, schoolSender)).ok, true);
+  assert.equal(extension.session.tongjiLoginJob.schoolPaused, true);
+  const failures = extension.requests.filter(item => item.path === '/v1/failure');
+  assert.equal(failures.length, 1);
+  assert.deepEqual(JSON.parse(failures[0].body), { jobId: metadata.id, code: 'MFA_REQUIRED' });
+  assert.deepEqual(extension.focused, [777]);
+  assert.equal((await extension.message({ action: 'school-claim', jobId: metadata.id, entityId: 'SYS20260057' }, schoolSender)).ok, false);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/claim').length, 0);
+  assert.ok(extension.requests.every(item => new URL(item.address).origin === 'http://127.0.0.1:17945'));
+});
+
+test('a new IAM document after password submission can report MFA but cannot claim or authorize the password again', async () => {
+  const job = { ...metadata, ssoStarted: true, passwordClaimed: true, passwordSubmitted: true, schoolDocumentId: schoolSender.documentId };
+  const extension = worker({ job }); await flush();
+  const mfaSender = { ...schoolSender, documentId: 'new-mfa-document' };
+  const owned = await extension.message({ action: 'school-owned-job' }, mfaSender);
+  assert.equal(owned.ok, true); assert.equal(owned.job.passwordClaimed, true);
+  const waiting = await extension.message({ action: 'school-waiting', jobId: job.id, code: 'MFA_REQUIRED' }, mfaSender);
+  assert.equal(waiting.ok, true);
+  assert.equal((await extension.message({ action: 'school-claim', jobId: job.id, entityId: 'SYS20260057' }, mfaSender)).ok, false);
+  assert.equal((await extension.message({ action: 'school-authorize', jobId: job.id }, mfaSender)).ok, false);
+  assert.equal(extension.requests.filter(item => item.path === '/v1/school-login/claim' || item.path === '/v1/school-login/authorize').length, 0);
 });
 
 test('alarm polling coalesces one command into a single background login tab', async () => {

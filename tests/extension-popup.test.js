@@ -10,7 +10,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const edgeNavigator = { userAgent: 'Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0' };
 const chromeNavigator = { userAgent: 'Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36' };
 
-function popup(status, { navigatorLike = edgeNavigator, loadShared = true, reloadError = null } = {}) {
+function popup(status, { navigatorLike = edgeNavigator, loadShared = true, reloadError = null, replyFor = null } = {}) {
   const elements = new Map();
   const calls = [];
   let reloads = 0;
@@ -27,7 +27,7 @@ function popup(status, { navigatorLike = edgeNavigator, loadShared = true, reloa
     querySelectorAll(selector) { assert.equal(selector, 'button'); return [...elements.values()].filter(element => element.tagName === 'button'); },
   };
   const chrome = { runtime: {
-    async sendMessage(message) { calls.push(message); return { ok: true, status: typeof status === 'function' ? await status(message) : status }; },
+    async sendMessage(message) { calls.push(message); return replyFor ? replyFor(message) : { ok: true, status: typeof status === 'function' ? await status(message) : status }; },
     reload() { reloads++; if (reloadError) throw reloadError; },
   } };
   const context = vm.createContext({ document, chrome, navigator: navigatorLike });
@@ -151,4 +151,114 @@ test('a helper reload exception displays only the safe extension-management inst
   assert.equal(view.element('message').textContent, '无法重新加载，请在扩展管理页重新加载助手');
   assert.deepEqual(view.calls.map(call => call.action), ['status']);
   assert.equal(view.element('connection').textContent, '已连接本机 DSH');
+});
+
+const schoolLogin = overrides => ({ supported: true, configured: false, usernameHint: null, paused: false, pauseReason: null, ...overrides });
+
+test('expiry-based renewal replaces periodic login text and keeps credentials optional', async () => {
+  const view = popup(connected({ renewOnExpiry: true, schoolLogin: schoolLogin() }));
+  await settle();
+  assert.match(view.element('details').textContent, /令牌有效时复用，失效后自动登录/);
+  assert.ok(!view.element('details').textContent.includes('12小时'));
+  assert.match(view.element('school-status').textContent, /尚未保存.*学校页面手动登录/);
+  assert.equal(view.element('save-school-login').disabled, false);
+  assert.equal(view.element('clear-school-login').disabled, true);
+  assert.equal(view.element('school-settings').open, false);
+  assert.match(markup, /id="school-username"[^>]*autocomplete="username"/);
+  assert.match(markup, /id="school-password"[^>]*type="password"[^>]*autocomplete="off"/);
+  assert.deepEqual(view.calls.map(call => call.action), ['status']);
+});
+
+test('saving credentials sends one explicit message, clears the password before waiting and does not log in', async () => {
+  const initial = connected({ renewOnExpiry: true, schoolLogin: schoolLogin() });
+  let completeSave;
+  const view = popup(initial, { replyFor: message => message.action === 'status' ? { ok: true, status: initial }
+    : new Promise(resolve => { completeSave = resolve; }) });
+  await settle();
+  view.element('school-username').value = ' 2000000 ';
+  view.element('school-password').value = 'fake-test-password';
+  const pending = view.element('school-login-form').dispatch('submit');
+  assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('school-password').disabled, true);
+  assert.equal(view.element('save-school-login').disabled, true);
+  assert.equal(view.calls.length, 2);
+  assert.equal(JSON.stringify(view.calls[1]), JSON.stringify({ action: 'save-school-login', username: '2000000', password: 'fake-test-password' }));
+  completeSave({ ok: true, status: connected({ renewOnExpiry: true, schoolLogin: schoolLogin({ configured: true, usernameHint: '20***00' }) }) });
+  await pending;
+  assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('save-school-login').disabled, false);
+  assert.equal(view.element('clear-school-login').disabled, false);
+  assert.match(view.element('school-status').textContent, /20\*\*\*00/);
+  assert.equal(view.element('school-username').value, ' 2000000 ');
+  assert.deepEqual(view.calls.map(call => call.action), ['status', 'save-school-login']);
+  assert.ok(!['message', 'school-status', 'details'].some(id => view.element(id).textContent.includes('fake-test-password')));
+});
+
+test('failed saving clears the password, preserves usable controls and shows a safe error', async () => {
+  const state = connected({ schoolLogin: schoolLogin() });
+  const view = popup(state, { replyFor: message => message.action === 'status' ? { ok: true, status: state }
+    : { ok: false, code: 'SCHOOL_LOGIN_WRITE_FAILED' } });
+  await settle();
+  view.element('school-username').value = '2000000';
+  view.element('school-password').value = 'fake-test-password';
+  await view.element('school-login-form').dispatch('submit');
+  assert.equal(view.element('school-password').value, '');
+  assert.match(view.element('message').textContent, /加密保存未完成/);
+  assert.equal(view.element('save-school-login').disabled, false);
+  assert.equal(view.element('renew').disabled, false);
+  assert.equal(view.element('focus').disabled, true);
+  assert.deepEqual(view.calls.map(call => call.action), ['status', 'save-school-login']);
+});
+
+test('clearing credentials sends only the delete action and clears popup input fields', async () => {
+  const view = popup(message => connected({ schoolLogin: schoolLogin({ configured: message.action !== 'clear-school-login', usernameHint: '20***00' }) }));
+  await settle();
+  view.element('school-username').value = '2000000';
+  view.element('school-password').value = 'unsaved-password';
+  await view.element('clear-school-login').dispatch('click');
+  assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('school-username').value, '');
+  assert.equal(view.element('clear-school-login').disabled, true);
+  assert.equal(view.element('save-school-login').disabled, false);
+  assert.deepEqual(view.calls.map(call => call.action), ['status', 'clear-school-login']);
+});
+
+test('old and unsupported backends keep credentials unavailable and never send entered secrets', async () => {
+  for (const [metadata, expected] of [[undefined, /尚不支持.*请更新/], [schoolLogin({ supported: false }), /不支持 Windows 用户加密保存/]]) {
+    const view = popup(connected({ schoolLogin: metadata }));
+    await settle();
+    assert.match(view.element('school-status').textContent, expected);
+    assert.equal(view.element('save-school-login').disabled, true);
+    assert.equal(view.element('school-username').disabled, true);
+    assert.equal(view.element('school-password').disabled, true);
+    view.element('school-password').value = 'fake-test-password';
+    await view.element('school-login-form').dispatch('submit');
+    assert.equal(view.element('school-password').value, '');
+    assert.deepEqual(view.calls.map(call => call.action), ['status']);
+    assert.equal(view.element('renew').disabled, false);
+  }
+});
+
+test('verification and rejected passwords explain the manual action without exposing credentials', async () => {
+  for (const [pauseReason, expected] of [['verification_required', /学校官方页面自行发送并填写验证码/], ['password_rejected', /修改后重新保存/]]) {
+    const view = popup(connected({ state: 'waiting_for_login', hasOwnedTab: true, renewOnExpiry: true,
+      schoolLogin: schoolLogin({ configured: true, usernameHint: '20***00', paused: true, pauseReason }) }));
+    await settle();
+    assert.match(view.element('school-status').textContent, expected);
+    assert.match(view.element('details').textContent, /学校官方页面自行点击发送并填写/);
+    assert.equal(view.element('focus').disabled, false);
+    assert.equal(view.element('school-password').value, '');
+    assert.deepEqual(view.calls.map(call => call.action), ['status']);
+  }
+});
+
+test('an unreadable school credential store remains deletable without presenting it as configured', async () => {
+  const view = popup(message => connected({ schoolLogin: schoolLogin({ errorCode: message.action === 'clear-school-login' ? undefined : 'SCHOOL_LOGIN_INVALID_STORE' }) }));
+  await settle();
+  assert.match(view.element('school-status').textContent, /不可用.*删除已保存信息/);
+  assert.equal(view.element('clear-school-login').disabled, false);
+  await view.element('clear-school-login').dispatch('click');
+  assert.deepEqual(view.calls.map(call => call.action), ['status', 'clear-school-login']);
+  assert.equal(view.element('clear-school-login').disabled, true);
+  assert.match(view.element('school-status').textContent, /尚未保存登录信息/);
 });

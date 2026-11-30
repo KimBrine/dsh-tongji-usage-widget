@@ -13,13 +13,20 @@ const jwt = ({ userId = 1, issued = Math.floor(Date.now() / 1000), expires = iss
     Buffer.from(JSON.stringify({ user_id: userId, iss: 'test-platform', iat: issued, exp: expires })).toString('base64url'),
     Buffer.from('synthetic-signature').toString('base64url')].join('.');
 
-async function fixture({ fetchImpl, environment = {}, oldToken, now = Date.now } = {}) {
+async function fixture({ fetchImpl, environment = {}, oldToken, now = Date.now, schoolLoginStore: injectedStore } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongji-auto-login-'));
   const credentialFile = join(directory, 'credentials.json'), configFile = join(directory, 'bridge.json');
   const original = oldToken || jwt({ issued: Math.floor(Date.now() / 1000) - 1800 });
   await writePrivateJson(credentialFile, { version: 1, accessToken: original });
   let validations = 0;
-  const options = { port: 0, configFile, credentialFile, environment, now, intervalMs: 1000000,
+  let schoolCredentials = null;
+  const schoolLoginStore = injectedStore || {
+    status: async () => ({ supported: true, configured: !!schoolCredentials, usernameHint: schoolCredentials ? '20***65' : null }),
+    save: async value => { schoolCredentials = { ...value }; },
+    read: async () => schoolCredentials && { ...schoolCredentials },
+    clear: async () => { schoolCredentials = null; },
+  };
+  const options = { port: 0, configFile, credentialFile, environment, now, schoolLoginStore, intervalMs: 1000000,
     fetchImpl: fetchImpl || (async (url, options) => {
       validations++;
       assert.equal(url, 'https://agi.tongji.edu.cn/api/v1/auth/me');
@@ -45,13 +52,14 @@ async function fixture({ fetchImpl, environment = {}, oldToken, now = Date.now }
       req.on('error', reject); req.end(body === undefined ? undefined : JSON.stringify(body));
     });
   };
-  const pair = async (browser) => {
+  const pair = async (browser, { renew = true } = {}) => {
     const setup = await manager.action('pair');
     assert.match(setup.pairCode, /^\d{8}$/);
     const result = await request('/v1/pair', { code: setup.pairCode, ...(browser === undefined ? {} : { browser }) });
     assert.equal(result.status, 200);
     key = result.data.bridgeKey;
     assert.match(key, /^[a-f0-9]{64}$/);
+    if (renew) await manager.requestRenew({ manual: true });
     return setup;
   };
   const cleanup = async () => { await manager.dispose(); await rm(directory, { recursive: true, force: true }); };
@@ -98,7 +106,7 @@ test('Edge uses Chromium extension authentication, persists its browser and revo
     assert.equal((await f.request('/v1/status', undefined, { Authorization: `Bearer ${oldKey}` })).status, 403);
     assert.equal((await f.request('/v1/status', undefined, { Origin: `edge-extension://${id}` })).status, 403, 'Edge still uses chrome-extension, not a new trusted scheme');
     const command = (await f.request('/v1/command')).data.job;
-    assert.equal(command.kind, 'renew', 'switching browser immediately queues a new trial');
+    assert.equal(command.kind, 'renew', 'an explicitly requested trial uses the newly paired browser');
     const fresh = jwt();
     assert.equal((await f.request('/v1/complete', { jobId: command.id, accessToken: fresh })).status, 200);
     assert.equal(JSON.parse(await readFile(f.configFile, 'utf8')).browser, 'edge');
@@ -209,7 +217,7 @@ test('disable cancels a pending validation and cannot write its late result', as
   } finally { await f.cleanup(); }
 });
 
-test('near-expiry credential queues one renewal, while missing credentials never silently log in', async () => {
+test('an explicitly requested renewal is coalesced, and waiting for login preserves its job', async () => {
   const f = await fixture({ oldToken: jwt({ issued: Math.floor(Date.now() / 1000) - 100, expires: Math.floor(Date.now() / 1000) + 60 }) });
   try {
     await f.pair();
@@ -235,15 +243,15 @@ test('clearing credentials does not silently start another login', async () => {
 
 const browserSession = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-test('normal scheduling renews at 12 hours after token issuance, independently of its 24-hour expiration', async () => {
+test('normal scheduling reuses valid tokens and renews at the actual expiration', async () => {
   const issued = Math.floor(Date.now() / 1000); let clock = issued * 1000;
   const f = await fixture({ now: () => clock });
   try {
     await f.pair(); const initial = (await f.request('/v1/command')).data.job;
     assert.equal((await f.request('/v1/complete', { jobId: initial.id, accessToken: jwt({ issued }) })).status, 200);
-    assert.equal((await f.manager.status()).renewIntervalHours, 12);
-    assert.equal((await f.manager.status()).nextRenewAt, new Date(clock + 12 * 3600000).toISOString());
-    clock += 12 * 3600000 - 1; await f.manager.check();
+    assert.equal((await f.manager.status()).renewOnExpiry, true);
+    assert.equal((await f.manager.status()).nextRenewAt, new Date(clock + 24 * 3600000).toISOString());
+    clock += 24 * 3600000 - 1; await f.manager.check();
     assert.equal((await f.request('/v1/command')).data.job, null);
     clock++; await f.manager.check();
     const renewal = (await f.request('/v1/command')).data.job;
@@ -254,30 +262,27 @@ test('normal scheduling renews at 12 hours after token issuance, independently o
   } finally { await f.cleanup(); }
 });
 
-test('browser startup refreshes an unexpired token once, coalesces retries and survives a DSH restart', async () => {
+test('pairing and browser startup reuse an unexpired token, including after a DSH restart', async () => {
   let clock = Date.now();
   const f = await fixture({ now: () => clock });
   try {
-    await f.pair(); const initial = (await f.request('/v1/command')).data.job;
-    await f.request('/v1/failure', { jobId: initial.id, code: 'BROWSER_ERROR' });
+    await f.pair(undefined, { renew: false });
+    assert.equal((await f.request('/v1/command')).data.job, null);
     clock += 5 * 60000;
     const start = () => f.request('/v1/browser-start', { sessionId: browserSession(1) });
     const responses = await Promise.all([start(), start(), start()]);
     assert.ok(responses.every(response => response.status === 200));
-    const renewal = (await f.request('/v1/command')).data.job;
-    assert.equal(renewal.kind, 'renew');
-    assert.equal(JSON.parse(await readFile(f.configFile, 'utf8')).startupRenewPending, true);
-    assert.notEqual(renewal.id, initial.id);
+    assert.equal((await f.request('/v1/command')).data.job, null);
+    assert.equal(JSON.parse(await readFile(f.configFile, 'utf8')).startupRenewPending, false);
     await f.restart();
-    const resumed = (await f.request('/v1/command')).data.job;
-    assert.equal(resumed.kind, 'renew', 'acknowledged startup work must resume after a host restart');
+    assert.equal((await f.request('/v1/command')).data.job, null);
     assert.equal((await start()).status, 200);
-    assert.equal((await f.request('/v1/command')).data.job.id, resumed.id);
+    assert.equal((await f.request('/v1/command')).data.job, null);
     assert.equal(JSON.parse(await readFile(f.credentialFile, 'utf8')).accessToken, f.original);
   } finally { await f.cleanup(); }
 });
 
-test('recent success suppresses repeated browser startups for five minutes, but a later session renews', async () => {
+test('every browser session checks expiration without forcing a new login for valid tokens', async () => {
   const issued = Math.floor(Date.now() / 1000); let clock = issued * 1000;
   const f = await fixture({ now: () => clock });
   try {
@@ -291,6 +296,9 @@ test('recent success suppresses repeated browser startups for five minutes, but 
     await f.request('/v1/browser-start', { sessionId: browserSession(2) });
     assert.equal((await f.request('/v1/command')).data.job, null, 'the same session is not retried when the cooldown ends');
     await f.request('/v1/browser-start', { sessionId: browserSession(3) });
+    assert.equal((await f.request('/v1/command')).data.job, null);
+    clock = (issued + 86400) * 1000;
+    await f.request('/v1/browser-start', { sessionId: browserSession(7) });
     assert.equal((await f.request('/v1/command')).data.job.kind, 'renew');
   } finally { await f.cleanup(); }
 });
@@ -311,7 +319,7 @@ test('browser startup respects disabled login and credential removal; invalid no
 });
 
 test('a failed scheduled login waits 30 minutes before another automatic attempt', async () => {
-  let clock = Date.now(); const issued = Math.floor(clock / 1000) - 13 * 3600;
+  let clock = Date.now(); const issued = Math.floor(clock / 1000) - 25 * 3600;
   const f = await fixture({ now: () => clock, oldToken: jwt({ issued }) });
   try {
     await f.pair(); const initial = (await f.request('/v1/command')).data.job;
@@ -320,5 +328,175 @@ test('a failed scheduled login waits 30 minutes before another automatic attempt
     assert.equal((await f.request('/v1/command')).data.job, null);
     clock++; await f.manager.check();
     assert.equal((await f.request('/v1/command')).data.job.kind, 'renew');
+  } finally { await f.cleanup(); }
+});
+
+test('paired helper saves school credentials without logging in, and exposes metadata only', async () => {
+  const f = await fixture();
+  const input = { username: '2098765', password: 'Synthetic-Password-Only' };
+  try {
+    assert.equal((await f.request('/v1/school-login', input)).status, 403);
+    await f.pair(undefined, { renew: false });
+    assert.equal((await f.request('/v1/school-login', input, { Origin: 'https://iam.tongji.edu.cn' })).status, 403);
+    const saved = await f.request('/v1/school-login', input);
+    assert.equal(saved.status, 200); assert.equal(saved.data.schoolLogin.configured, true);
+    assert.equal((await f.request('/v1/command')).data.job, null, 'saving credentials does not submit a login');
+    const visible = JSON.stringify([saved, (await f.request('/v1/status')).data, (await f.request('/v1/school-login')).data,
+      JSON.parse(await readFile(f.configFile, 'utf8'))]);
+    assert.ok(!visible.includes(input.username)); assert.ok(!visible.includes(input.password));
+    assert.equal((await f.request('/v1/school-login/claim', { jobId: 'forged' })).data.error.code, 'JOB_EXPIRED');
+    const clear = await f.request('/v1/school-login/clear', {});
+    assert.equal(clear.data.schoolLogin.configured, false);
+    assert.equal(JSON.parse(await readFile(f.credentialFile, 'utf8')).accessToken, f.original);
+  } finally { await f.cleanup(); }
+});
+
+test('each expiration starts a new password login; successful logins keep saved credentials for the next expiration', async t => {
+  let clock = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const f = await fixture({ now: () => clock, oldToken: jwt({ issued: clock / 1000 - 3600, expires: clock / 1000 + 60 }) });
+  const input = { username: '2098765', password: 'Synthetic-Password-Only' };
+  try {
+    await f.pair(undefined, { renew: false });
+    await f.request('/v1/school-login', input);
+    assert.equal((await f.request('/v1/command')).data.job, null);
+    let previous;
+    for (let cycle = 0; cycle < 3; cycle++) {
+      clock += cycle === 0 ? 60 * 1000 : 7200 * 1000;
+      await Promise.all([f.manager.check(), f.manager.check()]);
+      const job = (await f.request('/v1/command')).data.job;
+      assert.equal(job.kind, 'renew'); assert.notEqual(job.id, previous); previous = job.id;
+      const claims = await Promise.all([f.request('/v1/school-login/claim', { jobId: job.id }),
+        f.request('/v1/school-login/claim', { jobId: job.id })]);
+      assert.equal(claims.filter(value => value.status === 200).length, 1);
+      assert.deepEqual(claims.find(value => value.status === 200).data.credentials, input);
+      assert.equal(claims.find(value => value.status !== 200).data.error.code, 'PASSWORD_ALREADY_ATTEMPTED');
+      assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).status, 200);
+      const token = jwt({ issued: clock / 1000, expires: clock / 1000 + 7200 });
+      assert.equal((await f.request('/v1/complete', { jobId: job.id, accessToken: token })).status, 200);
+      const status = await f.manager.status();
+      assert.equal(status.schoolLogin.configured, true); assert.equal(status.schoolLogin.paused, false);
+      assert.equal((await f.request('/v1/command')).data.job, null);
+      assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).status, 409);
+    }
+    assert.equal(f.validations(), 3);
+  } finally { await f.cleanup(); }
+});
+
+test('a rejected password stays paused across time and DSH restart until explicitly saved again', async () => {
+  let clock = Date.now();
+  const f = await fixture({ now: () => clock, oldToken: jwt({ issued: Math.floor(clock / 1000) - 90000 }) });
+  try {
+    await f.pair(undefined, { renew: false });
+    await f.request('/v1/school-login', { username: '2098765', password: 'synthetic-wrong' });
+    await f.manager.check();
+    const job = (await f.request('/v1/command')).data.job;
+    await f.request('/v1/school-login/claim', { jobId: job.id });
+    assert.equal((await f.request('/v1/failure', { jobId: job.id, code: 'PASSWORD_REJECTED' })).status, 200);
+    await f.request('/v1/failure', { jobId: job.id, code: 'LOGIN_REQUIRED' });
+    assert.equal((await f.manager.status()).schoolLogin.pauseReason, 'password_rejected');
+    clock += 3600 * 1000; await f.manager.check();
+    assert.equal((await f.request('/v1/command')).data.job, null, 'expired waiting job does not cause another password attempt');
+    await f.restart(); await f.manager.check();
+    assert.equal((await f.manager.status()).schoolLogin.pauseReason, 'password_rejected');
+    assert.equal((await f.request('/v1/command')).data.job, null);
+    await f.request('/v1/renew', {});
+    const manual = (await f.request('/v1/command')).data.job;
+    assert.equal((await f.request('/v1/school-login/claim', { jobId: manual.id })).data.error.code, 'SCHOOL_LOGIN_PAUSED');
+    await f.request('/v1/school-login', { username: '2098765', password: 'synthetic-corrected' });
+    assert.equal((await f.manager.status()).schoolLogin.paused, false);
+    await f.manager.check();
+    const next = (await f.request('/v1/command')).data.job;
+    assert.equal((await f.request('/v1/school-login/claim', { jobId: next.id })).status, 200);
+  } finally { await f.cleanup(); }
+});
+
+test('MFA pauses scheduled retries; completing the owned page clears the pause and future expirations resume', async t => {
+  let clock = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const f = await fixture({ now: () => clock });
+  try {
+    await f.pair(); const job = (await f.request('/v1/command')).data.job;
+    await f.request('/v1/failure', { jobId: job.id, code: 'MFA_REQUIRED' });
+    assert.equal((await f.manager.status()).schoolLogin.pauseReason, 'verification_required');
+    assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).data.error.code, 'SCHOOL_LOGIN_PAUSED');
+    clock += 120000; await f.manager.check();
+    assert.equal((await f.request('/v1/command')).data.job.id, job.id);
+    const fresh = jwt({ issued: clock / 1000, expires: clock / 1000 + 7200 });
+    assert.equal((await f.request('/v1/complete', { jobId: job.id, accessToken: fresh })).status, 200);
+    assert.equal((await f.manager.status()).schoolLogin.paused, false);
+    clock += 7200 * 1000; await f.manager.check();
+    assert.equal((await f.request('/v1/command')).data.job.kind, 'renew');
+  } finally { await f.cleanup(); }
+});
+
+test('expired MFA job stays paused across restart until user requests a retry', async () => {
+  let clock = Date.now();
+  const f = await fixture({ now: () => clock, oldToken: jwt({ issued: Math.floor(clock / 1000) - 90000 }) });
+  try {
+    await f.pair(); const job = (await f.request('/v1/command')).data.job;
+    await f.request('/v1/failure', { jobId: job.id, code: 'MFA_REQUIRED' });
+    clock += 3600 * 1000; await f.restart();
+    await f.request('/v1/browser-start', { sessionId: browserSession(30) });
+    assert.equal((await f.request('/v1/command')).data.job, null);
+    await f.request('/v1/renew', {});
+    assert.equal((await f.manager.status()).schoolLogin.paused, false);
+    assert.equal((await f.request('/v1/command')).data.job.kind, 'renew');
+  } finally { await f.cleanup(); }
+});
+
+test('clearing credentials or disabling login revokes password submission authorization', async () => {
+  const f = await fixture();
+  try {
+    await f.pair(undefined, { renew: false });
+    await f.request('/v1/school-login', { username: '2098765', password: 'synthetic-only' });
+    await f.manager.requestRenew({ manual: true });
+    const job = (await f.request('/v1/command')).data.job;
+    await f.request('/v1/school-login/claim', { jobId: job.id });
+    assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).status, 200);
+    await f.request('/v1/school-login/clear', {});
+    assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).data.error.code, 'JOB_EXPIRED');
+    assert.equal((await f.request('/v1/school-login/claim', { jobId: job.id })).status, 409);
+    await f.manager.action('disable');
+    assert.equal((await f.request('/v1/school-login/authorize', { jobId: job.id })).status, 409);
+  } finally { await f.cleanup(); }
+});
+
+test('a delayed vault read cannot deliver passwords after cancellation or job expiry', async () => {
+  for (const mode of ['disable', 'clear', 'expire']) {
+    let clock = Date.now(), release;
+    const store = { status: async () => ({ supported: true, configured: true }), save: async () => {}, clear: async () => {},
+      read: async () => { await new Promise(resolve => { release = resolve; }); return { username: '2098765', password: 'never-return-this' }; } };
+    const f = await fixture({ now: () => clock, schoolLoginStore: store });
+    try {
+      await f.pair(); const job = (await f.request('/v1/command')).data.job;
+      const claim = f.request('/v1/school-login/claim', { jobId: job.id });
+      while (!release) await new Promise(resolve => setImmediate(resolve));
+      if (mode === 'disable') await f.manager.action('disable');
+      if (mode === 'clear') await f.request('/v1/school-login/clear', {});
+      if (mode === 'expire') clock += 16 * 60000;
+      release();
+      const result = await claim;
+      assert.equal(result.data.error.code, 'JOB_EXPIRED');
+      assert.ok(!JSON.stringify(result).includes('never-return-this'));
+    } finally { release?.(); await f.cleanup(); }
+  }
+});
+
+test('a damaged optional password store preserves bridge status and can be cleared', async () => {
+  let corrupt = true;
+  const store = { status: async () => {
+    if (corrupt) throw Object.assign(new Error('secret details'), { code: 'SCHOOL_LOGIN_INVALID_STORE' });
+    return { supported: true, configured: false };
+  }, clear: async () => { corrupt = false; } };
+  const f = await fixture({ schoolLoginStore: store });
+  try {
+    await f.pair(undefined, { renew: false });
+    const response = await f.request('/v1/status');
+    assert.equal(response.status, 200); assert.equal(response.data.autoLogin.paired, true);
+    assert.equal(response.data.autoLogin.schoolLogin.errorCode, 'SCHOOL_LOGIN_INVALID_STORE');
+    assert.ok(!JSON.stringify(response).includes('secret details'));
+    const clear = await f.request('/v1/school-login/clear', {});
+    assert.equal(clear.status, 200); assert.equal(clear.data.schoolLogin.configured, false);
   } finally { await f.cleanup(); }
 });

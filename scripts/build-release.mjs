@@ -21,7 +21,7 @@ export function validateReleasePaths(files) {
     if (found.has(path.toLowerCase())) throw new Error('Duplicate release path.');
     found.add(path.toLowerCase());
     const parts = path.split('/');
-    if (parts.some(part => /^(?:\.|node_modules$|artifacts$|research$|coverage$)|^(?:credentials|browser-bridge)(?:[.-]|$)|\.(?:pem|key|tgz|zip|log|bak)$/i.test(part))) throw new Error(`Excluded release file: ${path}`);
+    if (parts.some(part => /^(?:\.|node_modules$|artifacts$|research$|coverage$)|^(?:credentials|browser-bridge)(?:[.-]|$)|^school-login(?:[.-].*)?\.json$|\.(?:pem|key|tgz|zip|log|bak)$/i.test(part))) throw new Error(`Excluded release file: ${path}`);
     if (parts.length === 1 ? !TOP_LEVEL.has(path) : !DIRECTORIES.has(parts[0])) throw new Error(`Unexpected release file: ${path}`);
   }
   for (const required of ['package.json', 'lib/index.js', 'browser-extension/manifest.json', 'cordis.patch.yml']) {

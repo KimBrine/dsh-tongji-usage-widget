@@ -16,8 +16,19 @@
     </form>
   </details>
   <section class="actions"><button id="renew" disabled>立即更新登录</button><button id="focus" disabled>继续学校登录</button><button id="status">检查连接</button></section>
+  <details class="school-settings" id="school-settings">
+    <summary>学号密码自动登录</summary>
+    <p class="school-status" id="school-status" role="status">正在检查本机加密保存功能…</p>
+    <form id="school-login-form">
+      <label>学号<input id="school-username" type="text" autocomplete="username" maxlength="64" placeholder="输入自己的学号" disabled required></label>
+      <label>统一身份认证密码<input id="school-password" type="password" autocomplete="off" maxlength="256" placeholder="输入密码，保存后即清空" disabled required></label>
+      <div class="school-actions"><button type="submit" class="primary" id="save-school-login" disabled>保存登录信息</button><button type="button" id="clear-school-login" disabled>删除已保存信息</button></div>
+    </form>
+    <p class="school-guidance">登录信息仅由本机 DSH 加密保存，仅当前 Windows 用户可解密；不会保存在浏览器普通存储中。保存后不会立即发起登录。DSH、浏览器及学校登录服务需可用。</p>
+    <p class="school-guidance">需要短信验证码等二次认证时，请点击“继续学校登录”，在学校官方页面自行点击发送并填写验证码。</p>
+  </details>
   <p id="message" class="message" role="status"></p>
-  <footer>只操作助手创建的同济登录页。学校要求密码或验证码时，请在学校页面自行完成。</footer>
+  <footer>只操作助手创建的同济登录页。验证码、扫码等学校验证需由你在学校页面完成。</footer>
   <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>

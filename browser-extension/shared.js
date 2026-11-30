@@ -1,6 +1,8 @@
 (function (scope) {
   'use strict';
   const SITE_ORIGIN = 'https://agi.tongji.edu.cn';
+  const SCHOOL_ORIGIN = 'https://iam.tongji.edu.cn';
+  const SCHOOL_ENTITY = 'SYS20260057';
   const DEFAULT_PORT = 17945;
   // Chromium Edge exposes the same chrome.* extension APIs and URL scheme as Chrome.
   // This limited hint affects pairing/display only; it is not a trusted identity.
@@ -48,5 +50,16 @@
   function trustedPopupSender(sender, runtime) {
     return sender?.id === runtime.id && !sender.tab && sender.url === runtime.getURL('popup.html');
   }
-  scope.TongjiLoginCore = Object.freeze({ SITE_ORIGIN, DEFAULT_PORT, detectBrowser, normalizePort, baseUrl, timestamp, candidateMetadata, trustedContentSender, trustedPopupSender });
+  function schoolLoginUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.origin === SCHOOL_ORIGIN && !url.username && !url.password &&
+        ['/idp/authcenter/ActionAuthChain', '/idp/AuthnEngine'].includes(url.pathname) ? url : null;
+    } catch { return null; }
+  }
+  function trustedSchoolSender(sender, job) {
+    return !!job && Number.isInteger(job.tabId) && sender?.tab?.id === job.tabId && sender.frameId === 0 &&
+      (!sender.origin || sender.origin === SCHOOL_ORIGIN) && !!schoolLoginUrl(sender.url);
+  }
+  scope.TongjiLoginCore = Object.freeze({ SITE_ORIGIN, SCHOOL_ORIGIN, SCHOOL_ENTITY, DEFAULT_PORT, detectBrowser, normalizePort, baseUrl, timestamp, candidateMetadata, trustedContentSender, trustedSchoolSender, schoolLoginUrl, trustedPopupSender });
 })(globalThis);

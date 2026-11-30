@@ -8,6 +8,7 @@ node_modules/
 credentials.json
 **/credentials*.json
 **/browser-bridge*.json
+**/school-login*.json
 *.pem
 *.key
 coverage/

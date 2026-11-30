@@ -68,7 +68,7 @@ test('explicitly added credential files are rejected before an archive is genera
 
 test('release path validation refuses traversal, duplicate files, unmanaged files and missing entry points', () => {
   const base = ['package.json', 'lib/index.js', 'browser-extension/manifest.json', 'cordis.patch.yml'].map(path => ({ path }));
-  for (const bad of ['/absolute', '../escape', 'lib/../escape', 'lib\\escape', 'lib/file:stream', 'lib/trailing.', 'lib/NUL.txt', 'lib/.env', 'scripts/browser-bridge.json', 'research/private.txt', 'lib/private.pem', 'lib/index.js', 'LIB/index.js']) {
+  for (const bad of ['/absolute', '../escape', 'lib/../escape', 'lib\\escape', 'lib/file:stream', 'lib/trailing.', 'lib/NUL.txt', 'lib/.env', 'scripts/browser-bridge.json', 'lib/school-login.json', 'tests/school-login.backup.json', 'browser-extension/school-login-user.json', 'research/private.txt', 'lib/private.pem', 'lib/index.js', 'LIB/index.js']) {
     assert.throws(() => validateReleasePaths([...base, { path: bad }]), undefined, bad);
   }
   assert.throws(() => validateReleasePaths(base.filter(file => file.path !== 'browser-extension/manifest.json')), /Missing release file/);
