@@ -91,8 +91,9 @@ function content({ owned = true, candidate = freshToken, path = '/models/hub' } 
 async function popup(status) {
   const markup = await readFile(new URL('popup.html', directory), 'utf8');
   const ids = [...markup.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
-  const elements = Object.fromEntries(ids.map(id => [id, { textContent: '', value: '', disabled: false, addEventListener() {} }]));
-  const context = sharedContext({ Date, navigator: { userAgent: status.browser === 'edge' ? 'Edg/142.0' : 'Chrome/142.0' }, document: {
+  const elements = Object.fromEntries(ids.map(id => [id, { textContent: '', value: '', disabled: false, addEventListener() {}, setAttribute() {} }]));
+  const context = sharedContext({ Date, window: { addEventListener() {} }, navigator: { userAgent: status.browser === 'edge' ? 'Edg/142.0' : 'Chrome/142.0' }, document: {
+    addEventListener() {},
     getElementById: id => elements[id],
     querySelectorAll: () => ['renew', 'focus', 'pair', 'status'].map(id => elements[id]),
   }, chrome: { runtime: { async sendMessage() { return { ok: true, status }; } } } });

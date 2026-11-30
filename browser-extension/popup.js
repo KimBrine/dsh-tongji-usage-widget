@@ -30,6 +30,16 @@
   };
   const states = { idle: '已连接，等待更新', connected: '已连接', ready: '已连接', opening: '正在打开学校登录', renewing: '正在自动更新登录', queued: '等待浏览器更新', waiting_for_login: '需要完成学校登录', login_required: '需要完成学校登录', renewed: '登录已自动更新', success: '登录已自动更新', disabled: '自动更新已关闭', error: '登录尚未更新' };
   const dateText = value => { const date = value ? new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value) : null; return date && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : ''; };
+  function setPasswordVisibility(reveal) {
+    const input = byId('school-password'), button = byId('toggle-school-password');
+    const available = !busy && !input.disabled && input.value.length > 0;
+    const visible = reveal && available;
+    input.type = visible ? 'text' : 'password';
+    button.disabled = !available;
+    button.setAttribute('aria-pressed', String(visible));
+    button.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+    button.title = visible ? '隐藏密码' : '显示密码';
+  }
   function schoolStatus(status) {
     const school = status.schoolLogin;
     if (!status.paired || !status.connected) return '先连接本机 DSH，再设置学号密码自动登录。';
@@ -66,6 +76,7 @@
     const canSave = isConnected && status.schoolLogin?.supported === true;
     byId('school-status').textContent = schoolStatus(status);
     for (const id of ['school-username', 'school-password', 'save-school-login']) byId(id).disabled = busy || !canSave;
+    setPasswordVisibility(byId('school-password').type === 'text');
     byId('clear-school-login').disabled = busy || !canSave || !(status.schoolLogin?.configured || status.schoolLogin?.errorCode);
     byId('state').textContent = !status.paired ? '尚未配对' : !status.connected ? '本机插件未连接' : states[status.state] || '已连接';
     byId('details').textContent = !status.paired ? '先在 DSH 浮窗中生成配对码。'
@@ -104,11 +115,19 @@
   byId('renew').addEventListener('click', () => send({ action: 'renew' }, '已请求更新。需要你登录时会提示。'));
   byId('focus').addEventListener('click', () => send({ action: 'focus' }, '已打开助手创建的登录页。'));
   byId('status').addEventListener('click', () => send({ action: 'status' }));
+  byId('toggle-school-password').addEventListener('click', () => {
+    if (!byId('toggle-school-password').disabled) setPasswordVisibility(byId('school-password').type !== 'text');
+  });
+  byId('school-password').addEventListener('input', () => setPasswordVisibility(byId('school-password').type === 'text'));
+  window.addEventListener('blur', () => setPasswordVisibility(false));
+  window.addEventListener('pagehide', () => setPasswordVisibility(false));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) setPasswordVisibility(false); });
   byId('school-login-form').addEventListener('submit', async event => {
     event.preventDefault();
     const username = byId('school-username').value.trim();
     let password = byId('school-password').value;
     byId('school-password').value = '';
+    setPasswordVisibility(false);
     try {
       if (busy) return;
       if (!lastStatus?.paired || !lastStatus?.connected || lastStatus.schoolLogin?.supported !== true) {
@@ -120,10 +139,11 @@
         return;
       }
       await send({ action: 'save-school-login', username, password }, '登录信息已在本机加密保存；令牌失效后使用。');
-    } finally { password = ''; byId('school-password').value = ''; }
+    } finally { password = ''; byId('school-password').value = ''; setPasswordVisibility(false); }
   });
   byId('clear-school-login').addEventListener('click', async () => {
     byId('school-password').value = '';
+    setPasswordVisibility(false);
     if (busy || !(lastStatus?.schoolLogin?.configured || lastStatus?.schoolLogin?.errorCode) || lastStatus.schoolLogin.supported !== true) return;
     if (await send({ action: 'clear-school-login' }, '已删除本机保存的学号密码。')) byId('school-username').value = '';
   });

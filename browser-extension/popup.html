@@ -21,7 +21,13 @@
     <p class="school-status" id="school-status" role="status">正在检查本机加密保存功能…</p>
     <form id="school-login-form">
       <label>学号<input id="school-username" type="text" autocomplete="username" maxlength="64" placeholder="输入自己的学号" disabled required></label>
-      <label>统一身份认证密码<input id="school-password" type="password" autocomplete="off" maxlength="256" placeholder="输入密码，保存后即清空" disabled required></label>
+      <label for="school-password">统一身份认证密码</label>
+      <div class="password-field">
+        <input id="school-password" type="password" autocomplete="off" maxlength="256" placeholder="输入密码，保存后即清空" disabled required>
+        <button id="toggle-school-password" class="password-toggle" type="button" aria-label="显示密码" title="显示密码" aria-pressed="false" aria-controls="school-password" disabled>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg>
+        </button>
+      </div>
       <div class="school-actions"><button type="submit" class="primary" id="save-school-login" disabled>保存登录信息</button><button type="button" id="clear-school-login" disabled>删除已保存信息</button></div>
     </form>
     <p class="school-guidance">登录信息仅由本机 DSH 加密保存，仅当前 Windows 用户可解密；不会保存在浏览器普通存储中。保存后不会立即发起登录。DSH、浏览器及学校登录服务需可用。</p>

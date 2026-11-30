@@ -13,30 +13,39 @@ const chromeNavigator = { userAgent: 'Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36
 function popup(status, { navigatorLike = edgeNavigator, loadShared = true, reloadError = null, replyFor = null } = {}) {
   const elements = new Map();
   const calls = [];
+  const documentListeners = new Map(), windowListeners = new Map();
   let reloads = 0;
   for (const match of markup.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const listeners = new Map();
+    const attributes = new Map([...match[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(item => [item[1], item[2]]));
     elements.set(match[2], {
-      tagName: match[1], textContent: '', value: match[0].match(/\bvalue="([^"]*)"/)?.[1] || '', disabled: /\bdisabled\b/.test(match[0]), open: /\bopen\b/.test(match[0]), hidden: /\bhidden\b/.test(match[0]),
+      tagName: match[1], type: attributes.get('type') || '', title: attributes.get('title') || '', textContent: '', value: match[0].match(/\bvalue="([^"]*)"/)?.[1] || '', disabled: /\bdisabled\b/.test(match[0]), open: /\bopen\b/.test(match[0]), hidden: /\bhidden\b/.test(match[0]),
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      getAttribute(name) { return attributes.get(name) ?? null; },
       addEventListener(event, listener) { listeners.set(event, listener); },
       dispatch(event) { return listeners.get(event)?.({ preventDefault() {} }); },
     });
   }
   const document = {
+    hidden: false,
+    addEventListener(event, listener) { documentListeners.set(event, listener); },
     getElementById(id) { assert.ok(elements.has(id), `missing popup element: ${id}`); return elements.get(id); },
     querySelectorAll(selector) { assert.equal(selector, 'button'); return [...elements.values()].filter(element => element.tagName === 'button'); },
   };
+  const window = { addEventListener(event, listener) { windowListeners.set(event, listener); } };
   const chrome = { runtime: {
     async sendMessage(message) { calls.push(message); return replyFor ? replyFor(message) : { ok: true, status: typeof status === 'function' ? await status(message) : status }; },
     reload() { reloads++; if (reloadError) throw reloadError; },
   } };
-  const context = vm.createContext({ document, chrome, navigator: navigatorLike });
+  const context = vm.createContext({ document, window, chrome, navigator: navigatorLike });
   for (const [, file] of markup.matchAll(/<script src="([^"]+)"><\/script>/g)) {
     if (!loadShared && file === 'shared.js') continue;
     assert.ok(sources[file], `unexpected popup script: ${file}`);
     vm.runInContext(sources[file], context, { filename: file });
   }
-  return { element: id => elements.get(id), calls, get reloads() { return reloads; } };
+  return { element: id => elements.get(id), calls, get reloads() { return reloads; },
+    windowEvent(event) { return windowListeners.get(event)?.(); },
+    documentHidden(hidden) { document.hidden = hidden; return documentListeners.get('visibilitychange')?.(); } };
 }
 
 const connected = overrides => ({ paired: true, connected: true, enabled: true, browser: 'edge', state: 'idle', port: 17945, hasOwnedTab: false, startupNotifications: true, ...overrides });
@@ -177,8 +186,14 @@ test('saving credentials sends one explicit message, clears the password before 
   await settle();
   view.element('school-username').value = ' 2000000 ';
   view.element('school-password').value = 'fake-test-password';
+  view.element('school-password').dispatch('input');
+  view.element('toggle-school-password').dispatch('click');
+  assert.equal(view.element('school-password').type, 'text');
   const pending = view.element('school-login-form').dispatch('submit');
   assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('school-password').type, 'password');
+  assert.equal(view.element('toggle-school-password').disabled, true);
+  assert.equal(view.element('toggle-school-password').getAttribute('aria-pressed'), 'false');
   assert.equal(view.element('school-password').disabled, true);
   assert.equal(view.element('save-school-login').disabled, true);
   assert.equal(view.calls.length, 2);
@@ -201,8 +216,12 @@ test('failed saving clears the password, preserves usable controls and shows a s
   await settle();
   view.element('school-username').value = '2000000';
   view.element('school-password').value = 'fake-test-password';
+  view.element('school-password').dispatch('input');
+  view.element('toggle-school-password').dispatch('click');
   await view.element('school-login-form').dispatch('submit');
   assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('school-password').type, 'password');
+  assert.equal(view.element('toggle-school-password').disabled, true);
   assert.match(view.element('message').textContent, /加密保存未完成/);
   assert.equal(view.element('save-school-login').disabled, false);
   assert.equal(view.element('renew').disabled, false);
@@ -215,8 +234,12 @@ test('clearing credentials sends only the delete action and clears popup input f
   await settle();
   view.element('school-username').value = '2000000';
   view.element('school-password').value = 'unsaved-password';
+  view.element('school-password').dispatch('input');
+  view.element('toggle-school-password').dispatch('click');
   await view.element('clear-school-login').dispatch('click');
   assert.equal(view.element('school-password').value, '');
+  assert.equal(view.element('school-password').type, 'password');
+  assert.equal(view.element('toggle-school-password').disabled, true);
   assert.equal(view.element('school-username').value, '');
   assert.equal(view.element('clear-school-login').disabled, true);
   assert.equal(view.element('save-school-login').disabled, false);
@@ -231,6 +254,9 @@ test('old and unsupported backends keep credentials unavailable and never send e
     assert.equal(view.element('save-school-login').disabled, true);
     assert.equal(view.element('school-username').disabled, true);
     assert.equal(view.element('school-password').disabled, true);
+    assert.equal(view.element('toggle-school-password').disabled, true);
+    view.element('toggle-school-password').dispatch('click');
+    assert.equal(view.element('school-password').type, 'password');
     view.element('school-password').value = 'fake-test-password';
     await view.element('school-login-form').dispatch('submit');
     assert.equal(view.element('school-password').value, '');
@@ -261,4 +287,52 @@ test('an unreadable school credential store remains deletable without presenting
   assert.deepEqual(view.calls.map(call => call.action), ['status', 'clear-school-login']);
   assert.equal(view.element('clear-school-login').disabled, true);
   assert.match(view.element('school-status').textContent, /尚未保存登录信息/);
+});
+
+test('password eye reveals only the current input and never fetches saved credentials or submits the form', async () => {
+  const view = popup(connected({ schoolLogin: schoolLogin({ configured: true }) }));
+  await settle();
+  const input = view.element('school-password'), eye = view.element('toggle-school-password');
+  assert.equal(input.type, 'password');
+  assert.equal(eye.type, 'button');
+  assert.equal(eye.disabled, true, 'a stored password is not fetched or revealed');
+  eye.dispatch('click');
+  assert.equal(input.type, 'password');
+  input.value = 'synthetic-current-input';
+  input.dispatch('input');
+  assert.equal(eye.disabled, false);
+  eye.dispatch('click');
+  assert.equal(input.type, 'text');
+  assert.equal(input.value, 'synthetic-current-input');
+  assert.equal(eye.getAttribute('aria-pressed'), 'true');
+  assert.equal(eye.getAttribute('aria-label'), '隐藏密码');
+  assert.equal(eye.title, '隐藏密码');
+  eye.dispatch('click');
+  assert.equal(input.type, 'password');
+  assert.equal(eye.getAttribute('aria-label'), '显示密码');
+  eye.dispatch('click');
+  input.value = ''; input.dispatch('input');
+  assert.equal(input.type, 'password');
+  assert.equal(eye.disabled, true);
+  assert.equal(eye.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(view.calls.map(call => call.action), ['status']);
+});
+
+test('leaving the popup hides a revealed password until explicitly revealed again', async () => {
+  const view = popup(connected({ schoolLogin: schoolLogin() }));
+  await settle();
+  const input = view.element('school-password'), eye = view.element('toggle-school-password');
+  input.value = 'synthetic-current-input'; input.dispatch('input');
+  for (const leave of [() => view.windowEvent('blur'), () => view.windowEvent('pagehide'), () => view.documentHidden(true)]) {
+    eye.dispatch('click');
+    assert.equal(input.type, 'text');
+    leave();
+    assert.equal(input.type, 'password');
+    assert.equal(eye.getAttribute('aria-pressed'), 'false');
+    assert.equal(eye.getAttribute('aria-label'), '显示密码');
+    assert.equal(input.value, 'synthetic-current-input');
+  }
+  view.documentHidden(false);
+  assert.equal(input.type, 'password');
+  assert.deepEqual(view.calls.map(call => call.action), ['status']);
 });

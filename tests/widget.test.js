@@ -111,11 +111,15 @@ function mountWithQueue(environment, snapshots) {
 
 test('account source uses the account label and dispose removes DOM, timers, and listeners', async () => {
   const environment = createEnvironment();
-  const { dispose } = mountWithQueue(environment, [successfulSnapshot()]);
+  const { dispose } = mountWithQueue(environment, [successfulSnapshot({
+    points: { source: 'account', planRemaining: 123, totalAvailable: 123, resetAt: '2026-11-29T16:05:56Z' },
+  })]);
   await settle();
   assert.equal(environment.element('balance-label').textContent, '账户总积分');
   assert.equal(environment.element('balance').textContent, '123');
   assert.equal(environment.element('today-cost').textContent, '2');
+  assert.equal(environment.element('reset-short').textContent, '11/30 00:05 重置', 'reset time uses Shanghai day and zero-padded minutes');
+  assert.equal(environment.element('reset-full').textContent, '11/30 00:05');
   assert.equal(environment.timers.size, 1);
   dispose();
   dispose();
@@ -124,14 +128,16 @@ test('account source uses the account label and dispose removes DOM, timers, and
 
 test('quota refresh defaults to thirty seconds and automatic polling keeps using the existing login', async () => {
   const environment = createEnvironment();
-  const { dispose, calls } = mountWithQueue(environment, [successfulSnapshot(), successfulSnapshot({ points: { source: 'account', planRemaining: 120 } })]);
+  const { dispose, calls } = mountWithQueue(environment, [successfulSnapshot(), successfulSnapshot({ points: { source: 'account', planRemaining: 120, resetAt: 'invalid-date' } })]);
   await settle();
   assert.match(environment.element('status').textContent, /30秒刷新/);
+  assert.equal(environment.element('reset-short').textContent, '重置日期未提供');
   assert.equal(environment.element('refresh-quota').textContent, '刷新额度');
   assert.equal([...environment.timers.values()][0].delay, 30000);
   [...environment.timers.values()][0].callback();
   await settle();
   assert.equal(environment.element('balance').textContent, '120');
+  assert.match(environment.element('reset-short').textContent, /未提供/, 'invalid reset times remain unknown');
   assert.deepEqual(calls, [
     { action: 'status', payload: { range: 'today', force: false } },
     { action: 'status', payload: { range: 'today', force: false } },
