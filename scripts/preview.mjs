@@ -101,10 +101,10 @@ const service = createUsageService(demo ? {
   credentialRevision: async () => `demo-${demoScenario}`,
   query: async ({ range }) => {
     const isLow = demoScenario === 'low';
-    const remaining = isLow ? 42.18 : 782.46;
+    const remaining = isLow ? 42.18 : 782.5;
     const included = 1000;
     return {
-      plan: { id: 'demo', name: 'Tongji Coding Pro · 演示' },
+      plan: { id: 'demo', name: 'Coding Pro' },
       points: {
         planRemaining: remaining,
         planIncluded: included,
@@ -117,7 +117,7 @@ const service = createUsageService(demo ? {
       },
       usage: buildDemoUsage(range),
       queriedAt: new Date().toISOString(),
-      warnings: [{ code: 'DEMO', message: '当前为模拟演示数据，不代表真实平台账户。' }],
+      warnings: [],
     };
   },
 } : { autoLogin, updateChecker });
@@ -260,89 +260,101 @@ const server = createServer(async (req, res) => {
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.end(`<!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>同济 AI 积分浮窗 · Preview Studio</title>
+<title>同济 AI 灵动岛浮窗 · Preview Studio</title>
 <style>
   :root {
-    --page-bg: radial-gradient(circle at 15% 15%, rgba(14, 163, 148, 0.14), transparent 45%),
-               radial-gradient(circle at 80% 75%, rgba(59, 130, 246, 0.10), transparent 45%),
-               #0b1318;
-    --page-fg: #e8f2f2;
-    --page-muted: #8aa3ab;
-    --card-bg: rgba(255, 255, 255, 0.045);
-    --card-border: rgba(255, 255, 255, 0.10);
-    --btn-bg: rgba(255, 255, 255, 0.07);
-    --btn-active: #2dd4bf;
-    --btn-active-fg: #062824;
-  }
-  html[data-theme="light"] {
-    --page-bg: radial-gradient(circle at 15% 15%, rgba(14, 163, 148, 0.12), transparent 45%),
-               radial-gradient(circle at 80% 75%, rgba(59, 130, 246, 0.08), transparent 45%),
-               #eef4f5;
-    --page-fg: #10242c;
-    --page-muted: #58727b;
-    --card-bg: rgba(255, 255, 255, 0.78);
-    --card-border: rgba(15, 45, 52, 0.12);
-    --btn-bg: rgba(15, 45, 52, 0.06);
-    --btn-active: #0b877d;
+    --page-bg: #f5f7fa;
+    --page-fg: #0f172a;
+    --page-muted: #64748b;
+    --card-bg: #ffffff;
+    --card-border: rgba(15, 23, 42, 0.08);
+    --btn-bg: #f1f5f9;
+    --btn-active: #0b0e14;
     --btn-active-fg: #ffffff;
+  }
+  html[data-theme="dark"] {
+    --page-bg: #13161c;
+    --page-fg: #f1f5f9;
+    --page-muted: #94a3b8;
+    --card-bg: #1c2029;
+    --card-border: rgba(255, 255, 255, 0.08);
+    --btn-bg: rgba(255, 255, 255, 0.06);
+    --btn-active: #2ce69b;
+    --btn-active-fg: #042417;
   }
   body {
     margin: 0;
     min-height: 100vh;
     background: var(--page-bg);
     color: var(--page-fg);
-    font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
-    transition: background 0.25s ease, color 0.25s ease;
+    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+    transition: background 0.22s ease, color 0.22s ease;
   }
   main {
-    max-width: 720px;
-    padding: 9vh 36px 12vh;
+    max-width: 680px;
+    padding: 8vh 32px 14vh;
     margin: 0 auto;
   }
-  .eyebrow {
+  .badge {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 12px;
+    padding: 5px 13px;
     border-radius: 999px;
-    border: 1px solid var(--card-border);
-    background: var(--card-bg);
-    font-size: 11.5px;
-    font-weight: 650;
-    letter-spacing: 0.12em;
-    color: #2dd4bf;
+    background: #0b0e14;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
   }
-  html[data-theme="light"] .eyebrow { color: #0b877d; }
+  .badge span { color: #2ce69b; }
   h1 {
-    font-size: clamp(32px, 5vw, 46px);
+    font-size: clamp(30px, 4.5vw, 42px);
     letter-spacing: -0.035em;
     line-height: 1.15;
-    margin: 18px 0 14px;
+    margin: 16px 0 12px;
   }
   p.lead {
     color: var(--page-muted);
-    font-size: 16px;
-    max-width: 560px;
-    margin: 0 0 28px;
+    font-size: 15.5px;
+    margin: 0 0 26px;
+  }
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .step {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 18px;
+    padding: 16px;
+  }
+  .step strong {
+    display: block;
+    font-size: 14px;
+    margin-bottom: 4px;
+  }
+  .step span {
+    font-size: 12.5px;
+    color: var(--page-muted);
   }
   .studio-card {
     border: 1px solid var(--card-border);
-    border-radius: 20px;
-    padding: 22px 24px;
+    border-radius: 18px;
+    padding: 18px 20px;
     background: var(--card-bg);
-    backdrop-filter: blur(16px);
-    margin-bottom: 16px;
+    margin-bottom: 14px;
   }
   .studio-title {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    letter-spacing: 0.05em;
     color: var(--page-muted);
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
   .toolbar {
     display: flex;
@@ -352,9 +364,9 @@ const server = createServer(async (req, res) => {
   button.ctrl {
     font: inherit;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 650;
     padding: 7px 14px;
-    border-radius: 10px;
+    border-radius: 999px;
     border: 1px solid var(--card-border);
     background: var(--btn-bg);
     color: var(--page-fg);
@@ -369,31 +381,46 @@ const server = createServer(async (req, res) => {
 </style>
 <body data-tongji-widget-preview>
   <main>
-    <span class="eyebrow">TONGJI AI · DSH WIDGET v${pkg.version}</span>
-    <h1>轻盈毛玻璃浮窗，<br>把积分与 Token 尽收眼底。</h1>
-    <p class="lead">右下角挂载的是真实 Shadow DOM 组件。支持四边磁吸拖拽、圆环进度胶囊、Token 缓存构成条与三栏设置抽屉。</p>
+    <div class="badge"><span>●</span> DYNAMIC ISLAND · v${pkg.version}</div>
+    <h1>悬停即看，移开即收。<br>零打扰的同济 AI 灵动岛。</h1>
+    <p class="lead">请看页面右下角的黑色灵动胶囊——专为聊天窗口设计的三段式交互：</p>
+
+    <div class="steps">
+      <div class="step">
+        <strong>① 默认小胶囊</strong>
+        <span>高对比状态色环 + 剩余积分，平时安静停靠不挡输入框。</span>
+      </div>
+      <div class="step">
+        <strong>② 鼠标悬停速览</strong>
+        <span>光标移上自动丝滑展开大字额度与今日消耗，移开即刻收回。</span>
+      </div>
+      <div class="step">
+        <strong>③ 点击锁定面板</strong>
+        <span>点击胶囊打开平铺三栏（排行 / 登录 / 外观），点页面空白处收回。</span>
+      </div>
+    </div>
 
     <div class="studio-card">
-      <div class="studio-title">宿主页面外观切换</div>
+      <div class="studio-title">聊天页面背景切换</div>
       <div class="toolbar">
-        <button class="ctrl active" type="button" data-host-theme="dark">深色宿主背景</button>
-        <button class="ctrl" type="button" data-host-theme="light">浅色宿主背景</button>
+        <button class="ctrl active" type="button" data-host-theme="light">浅色聊天背景</button>
+        <button class="ctrl" type="button" data-host-theme="dark">深色聊天背景</button>
       </div>
     </div>
 
     ${demo ? `
     <div class="studio-card">
-      <div class="studio-title">交互式状态演练（模拟数据）</div>
+      <div class="studio-title">一键切换状态演练</div>
       <div class="toolbar">
-        <button class="ctrl ${demoScenario === 'normal' ? 'active' : ''}" type="button" data-scenario="normal">正常套餐额度</button>
-        <button class="ctrl ${demoScenario === 'low' ? 'active' : ''}" type="button" data-scenario="low">低积分预警</button>
-        <button class="ctrl ${demoScenario === 'update' ? 'active' : ''}" type="button" data-scenario="update">发现新版本 (v${nextDemoVersion})</button>
-        <button class="ctrl ${demoScenario === 'auth' ? 'active' : ''}" type="button" data-scenario="auth">登录待验证</button>
+        <button class="ctrl ${demoScenario === 'normal' ? 'active' : ''}" type="button" data-scenario="normal">正常充沛额度 (78%)</button>
+        <button class="ctrl ${demoScenario === 'low' ? 'active' : ''}" type="button" data-scenario="low">低额琥珀预警 (4%)</button>
+        <button class="ctrl ${demoScenario === 'update' ? 'active' : ''}" type="button" data-scenario="update">发现新版徽章 (v${nextDemoVersion})</button>
+        <button class="ctrl ${demoScenario === 'auth' ? 'active' : ''}" type="button" data-scenario="auth">待登录提醒态</button>
       </div>
     </div>` : `
     <div class="studio-card">
       <div class="studio-title">实时模式</div>
-      <div style="font-size:13.5px;color:var(--page-muted)">当前连接本机共享凭据实时查询同济 AI 平台。如需体验全部模拟状态，可使用 <code>node scripts/preview.mjs --demo</code> 启动。</div>
+      <div style="font-size:13px;color:var(--page-muted)">当前使用本机凭据实时查询同济 AI 平台。加 <code>--demo</code> 参数可演练所有状态。</div>
     </div>`}
   </main>
   <script>
@@ -424,7 +451,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`同济 AI 浮窗预览工作台${demo ? '（模拟演示模式）' : '（实时查询模式）'}：http://127.0.0.1:${server.address().port}`);
+  console.log(`同济 AI 灵动岛预览台${demo ? '（模拟演示模式）' : '（实时查询模式）'}：http://127.0.0.1:${server.address().port}`);
 });
 process.on('SIGINT', () => {
   service.dispose();

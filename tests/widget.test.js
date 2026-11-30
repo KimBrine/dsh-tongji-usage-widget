@@ -932,10 +932,10 @@ test('only allowlisted release lookup errors expose the backend user message', a
   }
 });
 
-test('segmented range buttons, settings sub-tabs, theme modes, and token composition visuals work cohesively', async () => {
+test('Dynamic Island defaults to capsule, hovers into peek, pins on click, and dismisses on outside click or Escape', async () => {
   const environment = createEnvironment();
   environment.document.documentElement = {
-    getAttribute: (name) => (name === 'data-theme' ? 'dark' : null),
+    getAttribute: (name) => (name === 'data-theme' ? 'light' : null),
     classList: { contains: () => false },
   };
   const sevenDaySnapshot = successfulSnapshot({
@@ -959,35 +959,72 @@ test('segmented range buttons, settings sub-tabs, theme modes, and token composi
   ]);
   await settle();
 
-  // Details & Settings drawers are mutually exclusive to keep floating height compact.
-  environment.element('details-toggle').dispatch('click');
-  assert.equal(environment.element('details').hidden, false);
-  environment.element('settings-toggle').dispatch('click');
-  assert.equal(environment.element('settings').hidden, false);
+  const island = environment.element('island');
+  const pill = environment.element('pill');
+
+  // 1. Default Stage: Compact Capsule in signature Obsidian Dark
+  assert.equal(island.attributes['data-stage'], 'capsule');
+  assert.equal(pill.hidden, false);
+  assert.equal(environment.document.getElementById('tongji-ai-usage-widget').attributes['data-theme'], 'dark');
+
+  // 2. Hover-to-Peek: mouseenter schedules 35ms intent timer -> transitions to peek
+  island.dispatch('mouseenter');
+  const enterEntry = [...environment.timers.entries()].find(([, t]) => t.delay === 35);
+  assert.ok(enterEntry, 'hover intent timer scheduled');
+  environment.timers.delete(enterEntry[0]);
+  enterEntry[1].callback();
+  assert.equal(island.attributes['data-stage'], 'peek');
+  assert.equal(pill.hidden, true);
   assert.equal(environment.element('details').hidden, true);
-
-  // Sub-tabs switch active panel cleanly via data-inactive without breaking semantic hidden.
-  assert.equal(environment.element('panel-alerts').attributes['data-inactive'], undefined);
-  assert.equal(environment.element('auto-login-section').attributes['data-inactive'], 'true');
-  environment.element('tab-updates').dispatch('click');
-  assert.equal(environment.element('update-section').attributes['data-inactive'], undefined);
-  assert.equal(environment.element('panel-alerts').attributes['data-inactive'], 'true');
-
-  // Segmented 7d range tab triggers refresh and renders token composition & cache hit rate.
-  environment.element('details-toggle').dispatch('click');
   assert.equal(environment.element('settings').hidden, true);
+
+  // 3. Mouseleave from Peek -> schedules 160ms grace timer -> collapses back to capsule
+  island.dispatch('mouseleave');
+  const leaveEntry = [...environment.timers.entries()].find(([, t]) => t.delay === 160);
+  assert.ok(leaveEntry, 'hover leave timer scheduled');
+  environment.timers.delete(leaveEntry[0]);
+  leaveEntry[1].callback();
+  assert.equal(island.attributes['data-stage'], 'capsule');
+  assert.equal(pill.hidden, false);
+
+  // 4. Clicking capsule pins open Stage 3 (Pinned Panel) on Usage tab; mouseleave does NOT close Pinned
+  pill.dispatch('click');
+  assert.equal(island.attributes['data-stage'], 'pinned');
+  assert.equal(environment.element('details').hidden, false);
+  island.dispatch('mouseleave');
+  assert.equal(island.attributes['data-stage'], 'pinned');
+
+  // 5. Flat 3-Tab navigation switches between Usage, Auth, and Prefs without stacking drawers
+  environment.element('nav-auth').dispatch('click');
+  assert.equal(environment.element('details').hidden, true);
+  assert.equal(environment.element('settings').hidden, false);
+  assert.equal(environment.element('auto-login-section').attributes['data-inactive'], undefined);
+  assert.equal(environment.element('panel-prefs').attributes['data-inactive'], 'true');
+
+  environment.element('nav-prefs').dispatch('click');
+  assert.equal(environment.element('panel-prefs').attributes['data-inactive'], undefined);
+  assert.equal(environment.element('auto-login-section').attributes['data-inactive'], 'true');
+
+  // 6. 1-click header theme toggle flips Obsidian Dark <-> Ceramic White
+  environment.element('theme-quick-toggle').dispatch('click');
+  assert.equal(environment.document.getElementById('tongji-ai-usage-widget').attributes['data-theme'], 'light');
+
+  // 7. Segmented 7d range tab updates usage and displays cache hit rate badge
+  environment.element('nav-usage').dispatch('click');
   environment.element('range-7d').dispatch('click');
   await settle();
   assert.equal(environment.element('range').value, '7d');
-  assert.equal(environment.element('range-7d').attributes['aria-selected'], 'true');
   assert.equal(environment.element('token-comp').hidden, false);
   assert.equal(environment.element('cache-hit-rate').textContent, '缓存命中 75%');
   assert.equal(calls.at(-1).payload.range, '7d');
 
-  // Theme selector applies explicit light override over dark host page.
-  environment.element('theme-mode').value = 'light';
-  environment.element('theme-mode').dispatch('change');
-  assert.equal(environment.document.getElementById('tongji-ai-usage-widget').attributes['data-theme'], 'light');
+  // 8. Clicking outside on host document or pressing Escape dismisses Pinned back to Capsule
+  environment.document.dispatch('pointerdown', { target: {} });
+  assert.equal(island.attributes['data-stage'], 'capsule');
+  pill.dispatch('click');
+  assert.equal(island.attributes['data-stage'], 'pinned');
+  environment.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(island.attributes['data-stage'], 'capsule');
 
   dispose();
   environment.assertClean();
