@@ -5,36 +5,72 @@
 <title>同济 AI 登录助手</title>
 <link rel="stylesheet" href="popup.css">
 <body>
-  <header><span aria-hidden="true">◈</span><div><h1>同济 AI 登录助手</h1><p>为积分浮窗自动更新登录 · <span id="browser">正在识别浏览器…</span></p></div></header>
-  <section class="status-box" aria-live="polite"><strong id="state">正在检查连接…</strong><p class="connection" id="connection">正在连接本机 DSH…</p><p id="details"></p><p id="expiry"></p><p class="compatibility" id="compatibility" hidden></p><button type="button" id="reload-assistant" hidden>重新加载助手后台</button></section>
-  <details class="pair-settings" id="pair-settings" open>
+  <header class="app-header">
+    <span class="brand-badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 21 12 12 22 3 12 12 2"></polygon>
+        <circle cx="12" cy="12" r="3"></circle>
+      </svg>
+    </span>
+    <div class="header-copy">
+      <h1>同济 AI 登录助手</h1>
+      <p>DSH 积分浮窗认证桥接 · <span id="browser">正在识别浏览器…</span></p>
+    </div>
+  </header>
+
+  <section class="status-box" aria-live="polite">
+    <div class="status-top">
+      <strong id="state">正在检查连接…</strong>
+      <span class="connection" id="connection">正在连接本机 DSH…</span>
+    </div>
+    <p id="details"></p>
+    <p class="expiry-line" id="expiry"></p>
+    <p class="compatibility" id="compatibility" hidden></p>
+    <button type="button" class="secondary-btn" id="reload-assistant" hidden>重新加载助手后台</button>
+  </section>
+
+  <details class="card-accordion pair-settings" id="pair-settings" open>
     <summary id="pair-settings-summary">连接助手 / 设置端口</summary>
     <form id="pair-form">
-      <label>本机端口<input id="port" type="number" min="1024" max="65535" value="17945" required></label>
-      <label>浮窗显示的 8 位配对码<input id="code" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" placeholder="输入配对码" required></label>
+      <label>本机桥接端口<input id="port" type="number" min="1024" max="65535" value="17945" required></label>
+      <label>浮窗生成的 8 位配对码<input id="code" class="code-input" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" placeholder="00000000" required></label>
       <button type="submit" class="primary" id="pair">连接助手</button>
     </form>
   </details>
-  <section class="actions"><button id="renew" disabled>立即更新登录</button><button id="focus" disabled>继续学校登录</button><button id="status">检查连接</button></section>
-  <details class="school-settings" id="school-settings">
-    <summary>学号密码自动登录</summary>
+
+  <section class="actions">
+    <button id="renew" disabled>立即更新登录</button>
+    <button id="focus" disabled>继续学校登录</button>
+    <button id="status">检查连接状态</button>
+  </section>
+
+  <details class="card-accordion school-settings" id="school-settings">
+    <summary>学号密码自动登录（Windows 加密）</summary>
     <p class="school-status" id="school-status" role="status">正在检查本机加密保存功能…</p>
     <form id="school-login-form">
-      <label>学号<input id="school-username" type="text" autocomplete="username" maxlength="64" placeholder="输入自己的学号" disabled required></label>
+      <label>同济学号 / 工号<input id="school-username" type="text" autocomplete="username" maxlength="64" placeholder="输入自己的学号" disabled required></label>
       <label for="school-password">统一身份认证密码</label>
       <div class="password-field">
         <input id="school-password" type="password" autocomplete="off" maxlength="256" placeholder="输入密码，保存后即清空" disabled required>
         <button id="toggle-school-password" class="password-toggle" type="button" aria-label="显示密码" title="显示密码" aria-pressed="false" aria-controls="school-password" disabled>
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+            <circle cx="12" cy="12" r="3"/>
+            <path class="eye-slash" d="m3 3 18 18"/>
+          </svg>
         </button>
       </div>
-      <div class="school-actions"><button type="submit" class="primary" id="save-school-login" disabled>保存登录信息</button><button type="button" id="clear-school-login" disabled>删除已保存信息</button></div>
+      <div class="school-actions">
+        <button type="submit" class="primary" id="save-school-login" disabled>保存登录信息</button>
+        <button type="button" id="clear-school-login" disabled>删除已保存信息</button>
+      </div>
     </form>
-    <p class="school-guidance">登录信息仅由本机 DSH 加密保存，仅当前 Windows 用户可解密；不会保存在浏览器普通存储中。保存后不会立即发起登录。DSH、浏览器及学校登录服务需可用。</p>
+    <p class="school-guidance">登录信息仅由本机 DSH 使用 Windows DPAPI 当前用户加密保存，不写入浏览器扩展存储。保存后不会立即发起登录。</p>
     <p class="school-guidance">需要短信验证码等二次认证时，请点击“继续学校登录”，在学校官方页面自行点击发送并填写验证码。</p>
   </details>
+
   <p id="message" class="message" role="status"></p>
-  <footer>只操作助手创建的同济登录页。验证码、扫码等学校验证需由你在学校页面完成。</footer>
+  <footer>仅操作助手创建的同济登录标签页；二次认证需由你在学校官方页面完成。</footer>
   <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>

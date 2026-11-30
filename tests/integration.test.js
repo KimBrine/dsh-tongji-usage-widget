@@ -118,3 +118,66 @@ test('plugin installation requires explicit guarded empty POST and never accepts
     assert.equal((await response.json()).updates.installer.state, 'installed'); assert.equal(installs, 1);
   } finally { cleanup(); await new Promise(resolve => server.close(resolve)); }
 });
+
+test('serialized browserScript executes in an isolated browser VM and mounts widget assets cleanly', async () => {
+  let mountedAssets = null;
+  const appendedHosts = [];
+  const makeEl = () => ({
+    id: '', style: {}, hidden: false, textContent: '', value: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {}, removeAttribute() {}, append() {}, replaceChildren() {}, focus() {}, remove() {}, closest() { return null; },
+    addEventListener() {}, removeEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 312, bottom: 320, width: 312, height: 320 }),
+    attachShadow() {
+      const ids = new Map();
+      const card = makeEl();
+      return {
+        set innerHTML(html) {
+          mountedAssets = html;
+          for (const m of html.matchAll(/\bid="([^"]+)"/g)) ids.set(m[1], makeEl());
+        },
+        getElementById: (id) => ids.get(id) || makeEl(),
+        querySelector: () => card,
+        querySelectorAll: () => [],
+      };
+    },
+  });
+  const doc = {
+    hidden: false,
+    documentElement: { getAttribute: () => 'dark', classList: { contains: () => false } },
+    body: { append: (el) => appendedHosts.push(el) },
+    querySelector: () => ({}),
+    getElementById: () => null,
+    createElement: () => makeEl(),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win = {
+    document: doc,
+    innerWidth: 1280,
+    innerHeight: 800,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortSignal,
+    URLSearchParams,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ report: { plan: { name: 'Pro' }, points: { source: 'plan', planRemaining: 500, planIncluded: 1000, remainingPercentage: 50 }, usage: { range: 'today', pointsCost: 5 } }, error: null }),
+    }),
+  };
+  doc.defaultView = win;
+  win.window = win;
+  win.globalThis = win;
+
+  vm.runInNewContext(browserScript(), win);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(appendedHosts.length, 1);
+  assert.equal(appendedHosts[0].id, 'tongji-ai-usage-widget');
+  assert.ok(mountedAssets.includes('backdrop-filter'), 'glassmorphic styles are bundled into browserScript');
+  assert.equal(typeof win.__tongjiUsageDestroy, 'function');
+  win.__tongjiUsageDestroy();
+});

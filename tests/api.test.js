@@ -216,3 +216,19 @@ test('internal credential revision changes when a same-type credential is replac
     else process.env.TONGJI_AI_ACCESS_TOKEN = previous;
   }
 });
+
+test('models are sorted by descending points cost and cache hit rate is derived accurately', () => {
+  const report = buildReport({
+    account,
+    stats: {
+      summary: { calls: 10, text_tokens: 1000, points_cost: 15 },
+      by_model: [
+        { model_display_name: 'Minor-Model', input_tokens: 100, cached_tokens: 100, output_tokens: 50, text_tokens: 250, calls: 3, points_cost: 2.5 },
+        { model_display_name: 'Primary-Model', input_tokens: 150, cached_tokens: 450, output_tokens: 150, text_tokens: 750, calls: 7, points_cost: 12.5 },
+      ],
+    },
+  });
+  assert.deepEqual(report.usage.byModel.map((m) => m.model), ['Primary-Model', 'Minor-Model']);
+  assert.equal(report.usage.byModel[0].cacheHitRate, 75);
+  assert.equal(report.usage.cacheHitRate, (550 / 800) * 100);
+});

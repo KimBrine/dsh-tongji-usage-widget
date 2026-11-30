@@ -931,3 +931,64 @@ test('only allowlisted release lookup errors expose the backend user message', a
     environment.assertClean();
   }
 });
+
+test('segmented range buttons, settings sub-tabs, theme modes, and token composition visuals work cohesively', async () => {
+  const environment = createEnvironment();
+  environment.document.documentElement = {
+    getAttribute: (name) => (name === 'data-theme' ? 'dark' : null),
+    classList: { contains: () => false },
+  };
+  const sevenDaySnapshot = successfulSnapshot({
+    points: { source: 'plan', planRemaining: 600, planIncluded: 1000, planPeriodUsed: 400, remainingPercentage: 60, totalAvailable: 650 },
+    usage: {
+      range: '7d',
+      pointsCost: 88,
+      totalTokens: 1000,
+      inputTokens: 200,
+      cachedInputTokens: 600,
+      outputTokens: 200,
+      cacheHitRate: 75,
+      calls: 12,
+      byModel: [{ model: 'DeepSeek-V3.2', pointsCost: 88, calls: 12, totalTokens: 1000 }],
+    },
+  });
+  const { dispose, calls } = mountWithQueue(environment, [
+    { ...successfulSnapshot(), autoLogin: autoLoginState() },
+    { ...successfulSnapshot(), autoLogin: autoLoginState() },
+    { ...sevenDaySnapshot, autoLogin: autoLoginState() },
+  ]);
+  await settle();
+
+  // Details & Settings drawers are mutually exclusive to keep floating height compact.
+  environment.element('details-toggle').dispatch('click');
+  assert.equal(environment.element('details').hidden, false);
+  environment.element('settings-toggle').dispatch('click');
+  assert.equal(environment.element('settings').hidden, false);
+  assert.equal(environment.element('details').hidden, true);
+
+  // Sub-tabs switch active panel cleanly via data-inactive without breaking semantic hidden.
+  assert.equal(environment.element('panel-alerts').attributes['data-inactive'], undefined);
+  assert.equal(environment.element('auto-login-section').attributes['data-inactive'], 'true');
+  environment.element('tab-updates').dispatch('click');
+  assert.equal(environment.element('update-section').attributes['data-inactive'], undefined);
+  assert.equal(environment.element('panel-alerts').attributes['data-inactive'], 'true');
+
+  // Segmented 7d range tab triggers refresh and renders token composition & cache hit rate.
+  environment.element('details-toggle').dispatch('click');
+  assert.equal(environment.element('settings').hidden, true);
+  environment.element('range-7d').dispatch('click');
+  await settle();
+  assert.equal(environment.element('range').value, '7d');
+  assert.equal(environment.element('range-7d').attributes['aria-selected'], 'true');
+  assert.equal(environment.element('token-comp').hidden, false);
+  assert.equal(environment.element('cache-hit-rate').textContent, '缓存命中 75%');
+  assert.equal(calls.at(-1).payload.range, '7d');
+
+  // Theme selector applies explicit light override over dark host page.
+  environment.element('theme-mode').value = 'light';
+  environment.element('theme-mode').dispatch('change');
+  assert.equal(environment.document.getElementById('tongji-ai-usage-widget').attributes['data-theme'], 'light');
+
+  dispose();
+  environment.assertClean();
+});
