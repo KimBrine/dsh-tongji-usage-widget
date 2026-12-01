@@ -975,6 +975,7 @@ test('Dynamic Island defaults to capsule, hovers into peek, pins on click, and d
   enterEntry[1].callback();
   assert.equal(island.attributes['data-stage'], 'peek');
   assert.equal(pill.hidden, true);
+  assert.match(environment.element('peek-refresh-time').textContent, /最新刷新 .*20:00:00 · 30秒自动同步/);
   assert.equal(environment.element('details').hidden, true);
   assert.equal(environment.element('settings').hidden, true);
 
