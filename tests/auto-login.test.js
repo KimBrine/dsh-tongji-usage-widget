@@ -26,7 +26,7 @@ async function fixture({ fetchImpl, environment = {}, oldToken, now = Date.now, 
     read: async () => schoolCredentials && { ...schoolCredentials },
     clear: async () => { schoolCredentials = null; },
   };
-  const options = { port: 0, configFile, credentialFile, environment, now, schoolLoginStore, intervalMs: 1000000,
+  const options = { port: 0, configFile, credentialFile, environment, now, schoolLoginStore, directLogin: false, intervalMs: 1000000,
     fetchImpl: fetchImpl || (async (url, options) => {
       validations++;
       assert.equal(url, 'https://agi.tongji.edu.cn/api/v1/auth/me');
@@ -111,7 +111,7 @@ test('Edge uses Chromium extension authentication, persists its browser and revo
     assert.equal((await f.request('/v1/complete', { jobId: command.id, accessToken: fresh })).status, 200);
     assert.equal(JSON.parse(await readFile(f.configFile, 'utf8')).browser, 'edge');
     await f.manager.dispose();
-    restarted = createAutoLoginManager({ port: 0, configFile: f.configFile, credentialFile: f.credentialFile, environment: {} });
+    restarted = createAutoLoginManager({ port: 0, configFile: f.configFile, credentialFile: f.credentialFile, environment: {}, directLogin: false });
     await restarted.start();
     assert.equal((await restarted.status()).browser, 'edge');
     assert.match((await restarted.status()).message, /Edge/);
@@ -125,7 +125,7 @@ test('existing Chrome bridge settings without a browser field retain their pairi
     await f.manager.dispose();
     const saved = JSON.parse(await readFile(f.configFile, 'utf8')); delete saved.browser;
     await writePrivateJson(f.configFile, saved);
-    restarted = createAutoLoginManager({ port: 0, configFile: f.configFile, credentialFile: f.credentialFile, environment: {} });
+    restarted = createAutoLoginManager({ port: 0, configFile: f.configFile, credentialFile: f.credentialFile, environment: {}, directLogin: false });
     await restarted.start();
     const status = await restarted.status();
     assert.equal(status.paired, true); assert.equal(status.browser, 'chrome');
@@ -430,18 +430,101 @@ test('MFA pauses scheduled retries; completing the owned page clears the pause a
   } finally { await f.cleanup(); }
 });
 
-test('expired MFA job stays paused across restart until user requests a retry', async () => {
+test('expired MFA pause stays paused before cooldown, allows manual retry, and resumes automatically once cooldown elapses', async () => {
   let clock = Date.now();
   const f = await fixture({ now: () => clock, oldToken: jwt({ issued: Math.floor(clock / 1000) - 90000 }) });
   try {
-    await f.pair(); const job = (await f.request('/v1/command')).data.job;
+    await f.pair(undefined, { renew: false });
+    await f.request('/v1/school-login', { username: '2098765', password: 'Synthetic-Password-Only' });
+    await f.manager.check();
+    const job = (await f.request('/v1/command')).data.job;
     await f.request('/v1/failure', { jobId: job.id, code: 'MFA_REQUIRED' });
-    clock += 3600 * 1000; await f.restart();
+    const pausedStatus = await f.manager.status();
+    assert.equal(pausedStatus.schoolLogin.paused, true);
+    assert.equal(pausedStatus.schoolLogin.retryAt, new Date(clock + 5 * 60000).toISOString());
+
+    // Before the 5-minute cooldown elapses, it stays paused even across restart.
+    clock += 3 * 60000;
+    await f.restart();
     await f.request('/v1/browser-start', { sessionId: browserSession(30) });
     assert.equal((await f.request('/v1/command')).data.job, null);
+    assert.equal((await f.manager.status()).schoolLogin.paused, true);
+
+    // Manual retry can override immediately during the cooldown window.
     await f.request('/v1/renew', {});
+    const manualJob = (await f.request('/v1/command')).data.job;
+    assert.equal(manualJob.kind, 'renew');
     assert.equal((await f.manager.status()).schoolLogin.paused, false);
-    assert.equal((await f.request('/v1/command')).data.job.kind, 'renew');
+    assert.equal((await f.manager.status()).schoolLogin.retryAt, null);
+
+    // Re-trigger MFA pause, advance past the 5-minute cooldown across restart, and verify automatic recovery.
+    await f.request('/v1/failure', { jobId: manualJob.id, code: 'MFA_REQUIRED' });
+    clock += 5 * 60000;
+    await f.restart();
+    await f.request('/v1/browser-start', { sessionId: browserSession(31) });
+    const resumed = (await f.request('/v1/command')).data.job;
+    assert.equal(resumed.kind, 'renew');
+    assert.notEqual(resumed.id, manualJob.id);
+    assert.equal((await f.manager.status()).schoolLogin.paused, false);
+    assert.equal((await f.request('/v1/school-login/claim', { jobId: resumed.id })).status, 200);
+  } finally { await f.cleanup(); }
+});
+
+test('consecutive verification pauses back off progressively (5m -> 15m -> 30m -> 1h -> 2h -> 4h) and reset after a successful login', async t => {
+  let clock = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const f = await fixture({ now: () => clock, oldToken: jwt({ issued: clock / 1000 - 90000 }) });
+  const input = { username: '2098765', password: 'Synthetic-Password-Only' };
+  try {
+    await f.pair(undefined, { renew: false });
+    await f.request('/v1/school-login', input);
+    await f.manager.check();
+
+    const expectedDelays = [
+      ['MFA_REQUIRED', 5 * 60000],
+      ['LOGIN_REQUIRED', 15 * 60000],
+      ['MFA_REQUIRED', 30 * 60000],
+      ['MFA_REQUIRED', 60 * 60000],
+      ['MFA_REQUIRED', 120 * 60000],
+      ['MFA_REQUIRED', 240 * 60000],
+      ['MFA_REQUIRED', 240 * 60000],
+    ];
+    let currentJob = (await f.request('/v1/command')).data.job;
+    assert.equal(currentJob.kind, 'renew');
+
+    for (const [code, delayMs] of expectedDelays) {
+      assert.equal((await f.request('/v1/school-login/claim', { jobId: currentJob.id })).status, 200);
+      await f.request('/v1/failure', { jobId: currentJob.id, code });
+      const status = await f.manager.status();
+      assert.equal(status.schoolLogin.pauseReason, 'verification_required');
+      assert.equal(status.schoolLogin.retryAt, new Date(clock + delayMs).toISOString());
+
+      // One millisecond before the scheduled retry, no new job may start and the pause stays active.
+      clock += delayMs - 1;
+      await f.manager.check();
+      const pending = (await f.request('/v1/command')).data.job;
+      assert.ok(pending === null || pending.id === currentJob.id);
+      assert.equal((await f.manager.status()).schoolLogin.paused, true);
+
+      // Exactly at retryAt, automatic check clears the pause and creates a new renewal job.
+      clock += 1;
+      await f.manager.check();
+      const nextJob = (await f.request('/v1/command')).data.job;
+      assert.equal(nextJob.kind, 'renew');
+      assert.notEqual(nextJob.id, currentJob.id);
+      assert.equal((await f.manager.status()).schoolLogin.paused, false);
+      currentJob = nextJob;
+    }
+
+    // Completing login resets the backoff counter back to the initial 5-minute step.
+    const fresh = jwt({ issued: clock / 1000, expires: clock / 1000 + 7200 });
+    assert.equal((await f.request('/v1/complete', { jobId: currentJob.id, accessToken: fresh })).status, 200);
+    clock += 7200 * 1000;
+    await f.manager.check();
+    const afterSuccess = (await f.request('/v1/command')).data.job;
+    assert.equal(afterSuccess.kind, 'renew');
+    await f.request('/v1/failure', { jobId: afterSuccess.id, code: 'MFA_REQUIRED' });
+    assert.equal((await f.manager.status()).schoolLogin.retryAt, new Date(clock + 5 * 60000).toISOString());
   } finally { await f.cleanup(); }
 });
 

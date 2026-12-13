@@ -78,11 +78,13 @@ const demoAutoLoginStub = {
       expiresAt: new Date(Date.now() + 18 * 3600 * 1000).toISOString(),
       lastRenewedAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
       schoolLogin: { supported: true, configured: true, usernameHint: '22***89', paused: demoScenario === 'auth', pauseReason: demoScenario === 'auth' ? 'verification_required' : null },
+      directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+      challenge: null,
       extensionPath: 'D:\\plugins\\dsh-tongji-usage-widget\\browser-extension',
     };
   },
   async requestRenew() {},
-  async action(name) {
+  async action(name, payload = {}) {
     if (name === 'pair') {
       return {
         autoLogin: await this.status(),
@@ -90,7 +92,7 @@ const demoAutoLoginStub = {
         pairExpiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
       };
     }
-    return { autoLogin: await this.status() };
+    return { autoLogin: await this.status(payload) };
   },
 };
 
@@ -210,7 +212,7 @@ const server = createServer(async (req, res) => {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const manager = demo ? demoAutoLoginStub : autoLogin;
-      const value = await manager.action(body.action);
+      const value = await manager.action(body.action, body);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify(value));
     } catch (error) {

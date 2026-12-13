@@ -1030,3 +1030,401 @@ test('Dynamic Island defaults to capsule, hovers into peek, pins on click, and d
   dispose();
   environment.assertClean();
 });
+
+test('Direct HTTP login readiness enables manual renewal without browser pairing', async () => {
+  const environment = createEnvironment();
+  const { dispose, calls } = mountWithQueue(environment, [
+    autoSnapshot(autoLoginState({
+      paired: false,
+      connected: false,
+      browser: null,
+      schoolLogin: { supported: true, configured: true, usernameHint: '20***65', paused: false },
+      directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+    })),
+    {
+      autoLogin: autoLoginState({
+        paired: false,
+        connected: false,
+        browser: null,
+        schoolLogin: { supported: true, configured: true, usernameHint: '20***65', paused: false },
+        directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+      }),
+      pairCode: '01234567',
+      pairExpiresAt: new Date(Date.now() + 300000).toISOString(),
+    },
+  ]);
+  await settle();
+  assert.equal(environment.element('auto-renew').disabled, false);
+  assert.equal(environment.element('auto-pair').hidden, true);
+  assert.equal(environment.element('auto-pair-fallback').hidden, false);
+  assert.equal(environment.element('extension-summary').textContent, '终端管理与备用浏览器助手');
+  assert.equal(environment.element('direct-cli-guide').hidden, false);
+  assert.equal(environment.element('auto-school-login').textContent, '账号：20***65（本机 DPAPI 加密）');
+  assert.ok(!environment.element('auto-school-login').textContent.includes('浏览器助手中管理'));
+  assert.equal(environment.element('auto-direct-facts').hidden, false);
+  assert.match(environment.element('auto-direct-facts').textContent, /IAM 会话已缓存.*IAM 静默续期/);
+  assert.match(environment.element('auto-state').textContent, /IAM 直连已就绪 · 会话免密续期/);
+  assert.equal(environment.element('captcha-panel').hidden, true);
+  environment.element('auto-pair-fallback').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'pair' } });
+  dispose();
+  environment.assertClean();
+});
+
+test('inline CAPTCHA panel preserves input across polls and supports refresh, submit, Enter key, and cancel', async () => {
+  const environment = createEnvironment();
+  const calls = [];
+  const challenge1 = {
+    id: 'ch-1',
+    kind: 'image',
+    image: 'data:image/jpeg;base64,QUJD',
+    prompt: '同济统一认证需要图形验证码，请输入后提交。',
+    expiresAt: '2026-12-11T12:00:00Z',
+  };
+  const challenge2 = {
+    id: 'ch-2',
+    kind: 'image',
+    image: 'data:image/jpeg;base64,REVG',
+    prompt: '验证码不正确，请重新输入图中验证码。',
+    expiresAt: '2026-12-11T12:03:00Z',
+  };
+  const waitingSnapshot = (challenge) => ({
+    report: null,
+    error: { code: 'AUTH_EXPIRED', message: '已过期。' },
+    autoLogin: autoLoginState({
+      paired: false,
+      connected: false,
+      browser: null,
+      state: 'waiting_for_captcha',
+      directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+      challenge,
+    }),
+  });
+  const responses = [
+    waitingSnapshot(challenge1),
+    waitingSnapshot(challenge1), // 5s poll with same challenge ID
+    { ok: true, autoLogin: waitingSnapshot({ ...challenge1, image: 'data:image/jpeg;base64,UkVG' }).autoLogin },
+    { ok: false, error: { code: 'CAPTCHA_REQUIRED', message: '验证码不正确，请重新输入。' }, autoLogin: waitingSnapshot(challenge2).autoLogin },
+    { ok: true, autoLogin: autoLoginState({ paired: false, connected: false, state: 'success', directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_password' }, challenge: null }) },
+    autoSnapshot(autoLoginState({ paired: false, connected: false, state: 'success', directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_password' }, challenge: null })),
+  ];
+  const dispose = mountWidget({
+    document: environment.document,
+    storage: null,
+    call: async (action, payload) => {
+      calls.push({ action, payload });
+      return responses.shift();
+    },
+  });
+  await settle();
+
+  assert.equal(environment.element('captcha-panel').hidden, false);
+  assert.equal(environment.element('captcha-image').src, challenge1.image);
+  assert.equal(environment.element('pill-value').textContent, '验证码');
+  assert.equal([...environment.timers.values()][0].delay, 5000);
+
+  // User starts typing while fast poll returns the same challenge ID
+  environment.element('captcha-code').value = 'ab';
+  [...environment.timers.values()][0].callback();
+  await settle();
+  assert.equal(environment.element('captcha-code').value, 'ab', 'polling the same challenge keeps typed input');
+
+  // Refresh captcha
+  environment.element('captcha-refresh').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'refresh-captcha', challengeId: 'ch-1' } });
+  assert.equal(environment.element('captcha-image').src, 'data:image/jpeg;base64,UkVG');
+
+  // Submit via button -> wrong code switches to ch-2 and clears input
+  environment.element('captcha-code').value = 'WRONG';
+  environment.element('captcha-submit').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'submit-captcha', challengeId: 'ch-1', code: 'WRONG' } });
+  assert.equal(environment.element('captcha-image').src, challenge2.image);
+  assert.equal(environment.element('captcha-code').value, '');
+
+  // Submit via Enter key -> succeeds and triggers immediate quota refresh
+  environment.element('captcha-code').value = 'GOOD1';
+  environment.element('captcha-code').dispatch('keydown', { key: 'Enter' });
+  await settle();
+  assert.deepEqual(calls.slice(-2), [
+    { action: 'auto-login', payload: { action: 'submit-captcha', challengeId: 'ch-2', code: 'GOOD1' } },
+    { action: 'status', payload: { range: 'today', force: true } },
+  ]);
+  assert.equal(environment.element('captcha-panel').hidden, true);
+  assert.equal(environment.element('balance').textContent, '123');
+  dispose();
+  environment.assertClean();
+});
+
+test('inline CAPTCHA panel rejects unsafe non-data-URL images and supports cancel', async () => {
+  const environment = createEnvironment();
+  const { dispose, calls } = mountWithQueue(environment, [
+    {
+      report: null,
+      error: { code: 'AUTH_EXPIRED', message: '已过期。' },
+      autoLogin: autoLoginState({
+        state: 'waiting_for_captcha',
+        directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+        challenge: { id: 'bad-img', kind: 'image', image: 'https://evil.example/kaptcha.jpg', prompt: '输入验证码' },
+      }),
+    },
+    {
+      ok: true,
+      autoLogin: autoLoginState({
+        state: 'idle',
+        directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+        challenge: null,
+      }),
+    },
+  ]);
+  await settle();
+  assert.equal(environment.element('captcha-panel').hidden, true);
+  assert.equal(environment.element('captcha-image').src || '', '');
+  environment.element('captcha-cancel').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'cancel-captcha' } });
+  dispose();
+  environment.assertClean();
+});
+
+test('inline SMS/email verification panel allows explicit send, method switch, wrong code retry, Enter submit, and cancel', async () => {
+  const environment = createEnvironment();
+  const futureCooldown = new Date(Date.now() + 60_000).toISOString();
+  const smsChallenge = (overrides = {}) => ({
+    id: 'sms-1',
+    kind: 'sms',
+    prompt: '同济统一认证需要短信或邮箱二次验证，请先发送并填写验证码。',
+    methods: [
+      { type: 'sms', label: '手机短信', target: '138****5678' },
+      { type: 'email', label: '邮箱验证码', target: 'a***@tongji.edu.cn' },
+    ],
+    selectedMethod: 'sms',
+    sentMethod: null,
+    sentAt: null,
+    resendAvailableAt: null,
+    validMinutes: null,
+    statusMessage: '',
+    ...overrides,
+  });
+  const smsSnapshot = (challenge) => ({
+    report: null,
+    error: { code: 'AUTH_EXPIRED', message: '登录已过期。' },
+    autoLogin: autoLoginState({
+      paired: false,
+      connected: false,
+      state: 'waiting_for_sms',
+      directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+      challenge,
+    }),
+  });
+
+  const sentChallenge = smsChallenge({
+    sentMethod: 'sms',
+    resendAvailableAt: futureCooldown,
+    statusMessage: '验证码已发送至手机短信（138****5678），5 分钟内有效。',
+  });
+  const wrongChallenge = smsChallenge({
+    sentMethod: 'sms',
+    resendAvailableAt: futureCooldown,
+    prompt: '短信验证码不正确',
+    statusMessage: '短信验证码不正确',
+  });
+
+  const calls = [];
+  const responses = [
+    smsSnapshot(smsChallenge()),
+    smsSnapshot(smsChallenge()), // 5s poll preserving user input
+    { ok: true, autoLogin: smsSnapshot(sentChallenge).autoLogin },
+    { ok: false, error: { code: 'SMS_CODE_INVALID', message: '短信验证码不正确' }, autoLogin: smsSnapshot(wrongChallenge).autoLogin },
+    { ok: true, autoLogin: autoLoginState({ paired: false, connected: false, state: 'success', directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_password' }, challenge: null }) },
+    successfulSnapshot(),
+  ];
+  const dispose = mountWidget({
+    document: environment.document,
+    storage: null,
+    call: async (action, payload) => {
+      calls.push({ action, payload });
+      return responses.shift();
+    },
+  });
+  await settle();
+
+  assert.equal(environment.element('sms-panel').hidden, false);
+  assert.equal(environment.element('captcha-panel').hidden, true);
+  assert.equal(environment.element('pill-value').textContent, '验证码');
+  assert.equal(environment.element('sms-method').children.length, 2);
+  assert.equal(environment.element('sms-method').value, 'sms');
+
+  // Same challenge ID poll preserves typed code
+  environment.element('sms-code').value = '123';
+  [...environment.timers.values()][0].callback();
+  await settle();
+  assert.equal(environment.element('sms-code').value, '123');
+
+  // Clicking send dispatches send-sms without triggering immediate quota refresh
+  environment.element('sms-send').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'send-sms', challengeId: 'sms-1', method: 'sms' } });
+  assert.equal(environment.element('sms-send').disabled, true);
+  assert.equal(environment.element('sms-send').textContent, '稍后再发');
+  assert.equal(environment.element('sms-status').hidden, false);
+  assert.match(environment.element('sms-status').textContent, /138\*\*\*\*5678/);
+
+  // Switching method to email enables send button for email
+  environment.element('sms-method').value = 'email';
+  environment.element('sms-method').dispatch('change');
+  assert.equal(environment.element('sms-send').disabled, false);
+  assert.equal(environment.element('sms-send').textContent, '发送验证码');
+  environment.element('sms-method').value = 'sms';
+  environment.element('sms-method').dispatch('change');
+  assert.equal(environment.element('sms-send').disabled, true);
+
+  // Wrong code surfaces error and keeps panel visible
+  environment.element('sms-code').value = '000000';
+  environment.element('sms-submit').dispatch('click');
+  await settle();
+  assert.equal(environment.element('auto-action-message').textContent, '短信验证码不正确');
+  assert.equal(environment.element('sms-panel').hidden, false);
+
+  // Enter submits final code and refreshes quota
+  environment.element('sms-code').value = '654321';
+  environment.element('sms-code').dispatch('keydown', { key: 'Enter' });
+  await settle();
+  assert.deepEqual(calls.slice(-2), [
+    { action: 'auto-login', payload: { action: 'submit-sms', challengeId: 'sms-1', method: 'sms', code: '654321' } },
+    { action: 'status', payload: { range: 'today', force: true } },
+  ]);
+  assert.equal(environment.element('sms-panel').hidden, true);
+  assert.equal(environment.element('balance').textContent, '123');
+  dispose();
+  environment.assertClean();
+});
+
+test('inline SMS panel supports cancel-sms without leaking timers', async () => {
+  const environment = createEnvironment();
+  const { dispose, calls } = mountWithQueue(environment, [
+    {
+      report: null,
+      error: { code: 'AUTH_EXPIRED', message: '已过期。' },
+      autoLogin: autoLoginState({
+        state: 'waiting_for_sms',
+        directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+        challenge: {
+          id: 'sms-cancel',
+          kind: 'sms',
+          prompt: '需要二次验证',
+          methods: [{ type: 'sms', label: '手机短信', target: '138****5678' }],
+          selectedMethod: 'sms',
+        },
+      }),
+    },
+    {
+      ok: true,
+      autoLogin: autoLoginState({
+        state: 'idle',
+        directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+        challenge: null,
+      }),
+    },
+  ]);
+  await settle();
+  assert.equal(environment.element('sms-panel').hidden, false);
+  environment.element('sms-cancel').dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'auto-login', payload: { action: 'cancel-sms' } });
+  dispose();
+  environment.assertClean();
+});
+
+test('verification_required pause without activeJob keeps manual renew enabled and opens inline SMS immediately', async () => {
+  const pausedSnap = {
+    report: null,
+    error: { code: 'AUTH_EXPIRED', message: '登录已过期。' },
+    autoLogin: autoLoginState({
+      paired: true,
+      connected: false,
+      state: 'waiting_for_login',
+      activeJob: false,
+      schoolLogin: {
+        supported: true,
+        configured: true,
+        usernameHint: '20***65',
+        paused: true,
+        pauseReason: 'verification_required',
+        retryAt: '2026-12-13T01:26:00.000Z',
+      },
+      directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+    }),
+  };
+  const smsSnap = {
+    autoLogin: autoLoginState({
+      paired: true,
+      connected: false,
+      state: 'waiting_for_sms',
+      activeJob: false,
+      directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+      challenge: {
+        id: 'sms-retriggered',
+        kind: 'sms',
+        prompt: '同济统一认证需要短信或邮箱二次验证，请先发送并填写验证码。',
+        methods: [{ type: 'sms', label: '手机短信', target: '138****5678' }],
+        selectedMethod: 'sms',
+      },
+    }),
+  };
+
+  const env1 = createEnvironment();
+  const { dispose: dispose1, calls: calls1 } = mountWithQueue(env1, [pausedSnap, smsSnap]);
+  await settle();
+  assert.equal(env1.element('auto-renew').disabled, false);
+  assert.equal(env1.element('pill-value').textContent, '待登录');
+  assert.equal([...env1.timers.values()][0].delay, 30000);
+  env1.element('auto-renew').dispatch('click');
+  await settle();
+  assert.deepEqual(calls1, [
+    { action: 'status', payload: { range: 'today', force: false } },
+    { action: 'auto-login', payload: { action: 'renew' } },
+  ]);
+  assert.equal(env1.element('sms-panel').hidden, false);
+  dispose1();
+  env1.assertClean();
+
+  const env2 = createEnvironment();
+  const { dispose: dispose2 } = mountWithQueue(env2, [{
+    report: null,
+    error: { code: 'AUTH_EXPIRED', message: '登录已过期。' },
+    autoLogin: autoLoginState({
+      paired: true,
+      connected: true,
+      state: 'waiting_for_login',
+      activeJob: true,
+      schoolLogin: { supported: true, configured: true, usernameHint: '20***65', paused: true, pauseReason: 'verification_required' },
+      directLogin: { enabled: true, available: true, hasSessionCookies: true, lastMethod: 'iam_cookie' },
+    }),
+  }]);
+  await settle();
+  assert.equal(env2.element('auto-renew').disabled, true);
+  assert.equal([...env2.timers.values()][0].delay, 5000);
+  dispose2();
+  env2.assertClean();
+
+  const env3 = createEnvironment();
+  const { dispose: dispose3 } = mountWithQueue(env3, [{
+    report: null,
+    error: { code: 'AUTH_EXPIRED', message: '登录已过期。' },
+    autoLogin: autoLoginState({
+      paired: false,
+      connected: false,
+      state: 'waiting_for_login',
+      activeJob: false,
+      schoolLogin: { supported: true, configured: true, usernameHint: '20***65', paused: true, pauseReason: 'password_rejected' },
+      directLogin: { enabled: true, available: true, hasSessionCookies: false, lastMethod: null },
+    }),
+  }]);
+  await settle();
+  assert.equal(env3.element('auto-renew').disabled, true);
+  dispose3();
+  env3.assertClean();
+});

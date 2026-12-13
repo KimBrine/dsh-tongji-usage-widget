@@ -181,3 +181,146 @@ test('serialized browserScript executes in an isolated browser VM and mounts wid
   assert.equal(typeof win.__tongjiUsageDestroy, 'function');
   win.__tongjiUsageDestroy();
 });
+
+test('automatic-login captcha actions forward bounded payloads through the DSH operator guard', async () => {
+  const routes = new Map();
+  let deny = true;
+  const received = [];
+  const ctx = {
+    webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } },
+    connection: { requestRejection() { return deny ? 401 : undefined; } },
+  };
+  const cleanup = registerRoutes(
+    ctx,
+    { status: async () => ({}), dispose() {} },
+    { action: async (action, body) => { received.push({ action, body }); return { ok: true, autoLogin: { state: 'idle' } }; } },
+  );
+  const server = createServer((req, res) => {
+    const route = routes.get(new URL(req.url, 'http://local').pathname);
+    if (route) route.handler(req, res);
+    else { res.writeHead(404); res.end(); }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}${BASE_PATH}/auto-login`;
+  const post = (body) => fetch(url, {
+    method: 'POST',
+    headers: { 'X-Tongji-Widget': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    assert.equal((await post({ action: 'submit-captcha', challengeId: 'c1', code: '1234' })).status, 403);
+    assert.equal((await post({ action: 'send-sms', challengeId: 's1', method: 'sms' })).status, 403);
+    deny = false;
+    assert.equal((await post({ action: 'refresh-captcha', challengeId: 'c1' })).status, 200);
+    assert.equal((await post({ action: 'submit-captcha', challengeId: 'c1', code: 'abcd' })).status, 200);
+    assert.equal((await post({ action: 'cancel-captcha' })).status, 200);
+    assert.equal((await post({ action: 'send-sms', challengeId: 's1', method: 'sms' })).status, 200);
+    assert.equal((await post({ action: 'submit-sms', challengeId: 's1', method: 'sms', code: '654321' })).status, 200);
+    assert.equal((await post({ action: 'cancel-sms' })).status, 200);
+    assert.deepEqual(
+      received.map((entry) => entry.action),
+      ['refresh-captcha', 'submit-captcha', 'cancel-captcha', 'send-sms', 'submit-sms', 'cancel-sms'],
+    );
+    assert.equal(received[1].body.code, 'abcd');
+    assert.equal(received[4].body.code, '654321');
+    assert.equal(received[4].body.method, 'sms');
+  } finally {
+    cleanup();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('DSH 0.3+ WebServer peer authorization and connection.admit work without requestRejection', async () => {
+  const routes = new Map();
+  let currentPeer;
+  let admitResult;
+  const ctx = {
+    webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } },
+    connection: {
+      admit() {
+        return admitResult;
+      },
+    },
+  };
+  const cleanup = registerRoutes(
+    ctx,
+    {
+      status: async () => ({ report: { points: { planRemaining: 99 } } }),
+      checkUpdate: async () => ({ updates: { state: 'current' } }),
+      dispose() {},
+    },
+    { action: async (action) => ({ ok: true, action }) },
+  );
+
+  for (const route of routes.values()) {
+    assert.equal(route.auth, 'required');
+  }
+
+  const server = createServer((req, res) => {
+    const route = routes.get(new URL(req.url, 'http://local').pathname);
+    if (route) route.handler(req, res, currentPeer);
+    else { res.writeHead(404); res.end(); }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}${BASE_PATH}`;
+
+  try {
+    // 1. Owner peer accepted on GET/POST APIs and /widget.js
+    currentPeer = { principal: { kind: 'owner' }, signal: { aborted: false } };
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 200);
+    assert.equal((await fetch(`${base}/updates.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 200);
+    assert.equal((await fetch(`${base}/widget.js`)).status, 200);
+    assert.equal((await fetch(`${base}/auto-login`, {
+      method: 'POST',
+      headers: { 'X-Tongji-Widget': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'renew' }),
+    })).status, 200);
+    assert.equal((await fetch(`${base}/status.json`)).status, 403, 'missing marker header still rejected');
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1', 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+
+    // 2. Non-owner peer rejected everywhere
+    currentPeer = { principal: { kind: 'guest' }, signal: { aborted: false } };
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 403);
+    assert.equal((await fetch(`${base}/widget.js`)).status, 403);
+
+    // 3. Aborted owner peer rejected
+    currentPeer = { principal: { kind: 'owner' }, signal: { aborted: true } };
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 401);
+    assert.equal((await fetch(`${base}/widget.js`)).status, 401);
+    assert.equal((await fetch(`${base}/auto-login`, {
+      method: 'POST',
+      headers: { 'X-Tongji-Widget': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'renew' }),
+    })).status, 403);
+
+    // 4. connection.admit fallback when peer is undefined
+    currentPeer = undefined;
+    admitResult = { rejection: 401 };
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 401);
+    assert.equal((await fetch(`${base}/auto-login`, {
+      method: 'POST',
+      headers: { 'X-Tongji-Widget': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'renew' }),
+    })).status, 403);
+    admitResult = { peer: { principal: { kind: 'owner' }, signal: { aborted: false } } };
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 200);
+
+    // 5. No requestRejection, no admit, and no peer -> fails closed with 403
+    delete ctx.connection.admit;
+    assert.equal((await fetch(`${base}/status.json`, { headers: { 'X-Tongji-Widget': '1' } })).status, 403);
+
+    // 6. webserver/index-inject only injects for owner (or undefined legacy) peers
+    const listeners = new Map();
+    plugin.apply({ on(event, handler) { listeners.set(event, handler); }, inject() {} });
+    const injectFn = listeners.get('webserver/index-inject');
+    const guestRows = [];
+    injectFn(guestRows, { principal: { kind: 'guest' } });
+    assert.equal(guestRows.length, 0);
+    const ownerRows = [];
+    injectFn(ownerRows, { principal: { kind: 'owner' } });
+    assert.equal(ownerRows.length, 1);
+  } finally {
+    cleanup();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
